@@ -141,6 +141,9 @@ namespace SnowEffect
 
             if (frames % 600 == 0)
             {
+                // Reclaim managed/COM wrappers created by the per-frame draw calls.
+                GC.Collect(2, GCCollectionMode.Forced, true);
+                GC.WaitForPendingFinalizers();
                 DebugLog.Write("frames=" + frames + " frameMs=" + frameWatch.Elapsed.TotalMilliseconds.ToString("F2") + " overlays=" + overlays.Count);
             }
 

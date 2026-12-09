@@ -28,6 +28,9 @@ namespace SnowEffect
         private readonly DComp.Target compositionTarget;
         private readonly DComp.Visual visual;
         private bool disposed;
+        private D2D1.PathGeometry snowGeometry;
+        private double[] snowSnapshot;
+        private const double SnowEpsilon = 0.15;
 
         public SnowEngine Engine;
 
@@ -123,8 +126,27 @@ namespace SnowEffect
             int n = heights.Length;
             if (n < 2) return;
 
-            using (D2D1.PathGeometry geometry = new D2D1.PathGeometry(gpu.D2dFactory))
+            bool rebuild = snowGeometry == null || snowSnapshot == null || snowSnapshot.Length != n;
+            if (!rebuild)
             {
+                for (int i = 0; i < n; i++)
+                {
+                    if (Math.Abs(heights[i] - snowSnapshot[i]) > SnowEpsilon)
+                    {
+                        rebuild = true;
+                        break;
+                    }
+                }
+            }
+
+            if (rebuild)
+            {
+                if (snowGeometry != null)
+                {
+                    snowGeometry.Dispose();
+                    snowGeometry = null;
+                }
+                D2D1.PathGeometry geometry = new D2D1.PathGeometry(gpu.D2dFactory);
                 using (D2D1.GeometrySink sink = geometry.Open())
                 {
                     sink.BeginFigure(new Vector2(0f, dipHeight), D2D1.FigureBegin.Filled);
@@ -147,8 +169,12 @@ namespace SnowEffect
                     sink.EndFigure(D2D1.FigureEnd.Closed);
                     sink.Close();
                 }
-                ctx.FillGeometry(geometry, brush);
+                snowGeometry = geometry;
+                if (snowSnapshot == null || snowSnapshot.Length != n) snowSnapshot = new double[n];
+                Array.Copy(heights, snowSnapshot, n);
             }
+
+            ctx.FillGeometry(snowGeometry, brush);
         }
 
         public void ApplySettings(SnowSettings settings)
@@ -171,6 +197,7 @@ namespace SnowEffect
                 if (target != null) target.Dispose();
                 if (swapChain != null) swapChain.Dispose();
                 if (visual != null) visual.Dispose();
+                if (snowGeometry != null) snowGeometry.Dispose();
                 if (compositionTarget != null) compositionTarget.Dispose();
             }
             catch (Exception)
