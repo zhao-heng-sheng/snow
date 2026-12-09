@@ -5,35 +5,49 @@ using System.Runtime.InteropServices;
 
 namespace SnowEffect
 {
-    /// <summary>Snow accumulated on top of one window's top edge (in physical pixels).</summary>
-    public sealed class SnowLedge
+    /// <summary>
+    /// A visible top-level window, described in physical screen pixels.
+    ///
+    /// <see cref="VisibleSpans"/> holds the horizontal ranges of the window's top edge that are
+    /// actually visible: everything above the window in z-order hides part of it. Snow only
+    /// collects on the visible parts, and only those parts are painted.
+    /// </summary>
+    public sealed class WindowEdge
     {
         public IntPtr Hwnd;
         public int Left;
         public int Top;
         public int Right;
-        public double[] Heights;   // snow thickness along the top edge, DIP, spacing = SnowEngine.SPACING
+        public int Bottom;
 
-        public void EnsureBuckets(int buckets)
+        /// <summary>False for windows that behave like the desktop (maximized, flush to the top).</summary>
+        public bool Collectable;
+
+        /// <summary>Visible x ranges along the top edge, as flat left/right pairs (physical px).</summary>
+        public int[] VisibleSpans = new int[0];
+
+        public bool IsVisibleAt(int x)
         {
-            if (buckets < 2) buckets = 2;
-            if (Heights == null || Heights.Length != buckets)
+            for (int i = 0; i < VisibleSpans.Length; i += 2)
             {
-                Heights = new double[buckets];
+                if (x >= VisibleSpans[i] && x <= VisibleSpans[i + 1]) return true;
             }
+            return false;
         }
     }
 
     /// <summary>
-    /// Tracks visible top-level windows so snow can pile up on their top edges. Windows are
-    /// re-enumerated a few times per second; windows that moved, resized or vanished are queued
-    /// so their snow can fall off (shake effect).
+    /// Enumerates the visible top-level windows a few times per second.
+    ///
+    /// The tracker deliberately does NOT store any snow state: the snow that sits on a window
+    /// belongs to the overlay that draws it, because bucket spacing and DPI differ per monitor.
+    /// The tracker only reports geometry and z-order.
     /// </summary>
     public sealed class WindowTracker
     {
-        private readonly List<SnowLedge> ledges = new List<SnowLedge>();
-        private readonly Dictionary<IntPtr, SnowLedge> map = new Dictionary<IntPtr, SnowLedge>();
-        private readonly List<SnowLedge> shedQueue = new List<SnowLedge>();
+        private readonly List<WindowEdge> windows = new List<WindowEdge>();
+        private readonly Dictionary<IntPtr, WindowEdge> previous = new Dictionary<IntPtr, WindowEdge>();
+
         private readonly uint ownProcessId = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
 
         private const int GWL_EXSTYLE = -20;
@@ -79,22 +93,22 @@ namespace SnowEffect
             public uint dwFlags;
         }
 
-        public int ShedVersion { get; private set; }
+        public List<WindowEdge> Windows { get { return windows; } }
 
-        public List<SnowLedge> Ledges { get { return ledges; } }
-        public List<SnowLedge> ShedQueue { get { return shedQueue; } }
+        /// <summary>Number of refreshes so far; used to detect changes.</summary>
+        public int Version { get; private set; }
 
-        /// <summary>Refresh the set of windows and detect movement / disappearance.</summary>
+        /// <summary>Refresh the set of windows, their z-order and their visible top edges.</summary>
         public void Refresh()
         {
-            Dictionary<IntPtr, SnowLedge> previousMap = new Dictionary<IntPtr, SnowLedge>(map);
-            List<SnowLedge> previousList = new List<SnowLedge>(ledges);
+            // Remember the geometry of the last round before it is replaced: the overlays use
+            // it to tell a move or a resize from a window that simply stayed where it was.
+            CommitSnapshot();
 
-            ledges.Clear();
-            map.Clear();
-            shedQueue.Clear();
-            ShedVersion++;
+            windows.Clear();
 
+            // EnumWindows enumerates from the topmost window downwards, which is exactly the
+            // order needed to work out what covers what.
             EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
             {
                 if (!IsWindowVisible(hWnd) || IsIconic(hWnd)) return true;
@@ -116,73 +130,139 @@ namespace SnowEffect
                 {
                     if (!GetWindowRect(hWnd, out bounds)) return true;
                 }
+
+                WindowEdge edge = new WindowEdge();
+                edge.Hwnd = hWnd;
+                edge.Left = bounds.Left;
+                edge.Top = bounds.Top;
+                edge.Right = bounds.Right;
+                edge.Bottom = bounds.Bottom;
+
+                // Even windows that cannot hold snow still hide the windows behind them.
+                ComputeVisibleSpans(edge);
+
+                bool collectable = true;
                 int width = bounds.Right - bounds.Left;
                 int height = bounds.Bottom - bounds.Top;
-                if (width < 120 || height < 80) return true;
-                if (bounds.Top < 0) return true;
+                if (width < 120 || height < 80) collectable = false;
+                if (bounds.Top < 0) collectable = false;
 
                 // Maximized or screen-flush windows behave like the desktop itself: no volume,
                 // no snow cap.
-                if (IsZoomed(hWnd)) return true;
+                if (IsZoomed(hWnd)) collectable = false;
                 IntPtr monitor = MonitorFromWindow(hWnd, 2);
                 if (monitor != IntPtr.Zero)
                 {
                     MONITORINFO mi = new MONITORINFO();
                     mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
-                    if (GetMonitorInfo(monitor, ref mi) && bounds.Top <= mi.rcMonitor.Top + 2) return true;
+                    if (GetMonitorInfo(monitor, ref mi) && bounds.Top <= mi.rcMonitor.Top + 2) collectable = false;
                 }
+                edge.Collectable = collectable;
 
-                SnowLedge ledge = new SnowLedge();
-                ledge.Hwnd = hWnd;
-                ledge.Left = bounds.Left;
-                ledge.Top = bounds.Top;
-                ledge.Right = bounds.Right;
-
-                SnowLedge previous;
-                if (previousMap.TryGetValue(hWnd, out previous))
-                {
-                    bool samePlace = Math.Abs(previous.Left - ledge.Left) <= 2
-                                     && Math.Abs(previous.Top - ledge.Top) <= 2
-                                     && Math.Abs(previous.Right - ledge.Right) <= 2;
-                    if (samePlace)
-                    {
-                        ledge.Heights = previous.Heights;
-                    }
-                    else if (previous.Heights != null)
-                    {
-                        // The window moved or resized: its snow falls off.
-                        shedQueue.Add(previous);
-                    }
-                }
-
-                ledges.Add(ledge);
-                map[hWnd] = ledge;
+                windows.Add(edge);
                 return true;
             }, IntPtr.Zero);
 
-            DebugLog.Write("tracker ledges=" + ledges.Count + " shed=" + shedQueue.Count);
+            Version++;
 
-            // Windows that disappeared: shake their snow off too.
-            for (int i = 0; i < previousList.Count; i++)
+            DebugLog.Write("tracker windows=" + windows.Count +
+                " collectable=" + CountCollectable());
+        }
+
+        private int CountCollectable()
+        {
+            int n = 0;
+            for (int i = 0; i < windows.Count; i++)
             {
-                SnowLedge old = previousList[i];
-                if (!map.ContainsKey(old.Hwnd) && old.Heights != null)
+                if (windows[i].Collectable) n++;
+            }
+            return n;
+        }
+
+        /// <summary>
+        /// Works out which parts of this window's top edge are not covered by a window that
+        /// sits above it in z-order.
+        /// </summary>
+        private void ComputeVisibleSpans(WindowEdge edge)
+        {
+            List<int> blocked = new List<int>();
+
+            for (int i = 0; i < windows.Count; i++)
+            {
+                WindowEdge upper = windows[i];
+                if (upper.Hwnd == edge.Hwnd) break;
+
+                // The upper window hides this one only where it actually covers the top edge.
+                if (upper.Bottom <= edge.Top) continue;
+                if (upper.Top > edge.Top) continue;
+
+                int left = Math.Max(upper.Left, edge.Left);
+                int right = Math.Min(upper.Right, edge.Right);
+                if (right > left) blocked.Add(left);
+                if (right > left) blocked.Add(right);
+            }
+
+            if (blocked.Count == 0)
+            {
+                edge.VisibleSpans = new int[] { edge.Left, edge.Right };
+                return;
+            }
+
+            // Sort the blocked intervals so the subtraction below walks them left to right.
+            int pairs = blocked.Count / 2;
+            int[] order = new int[pairs];
+            for (int i = 0; i < pairs; i++) order[i] = i;
+            for (int i = 0; i < pairs - 1; i++)
+            {
+                for (int j = i + 1; j < pairs; j++)
                 {
-                    shedQueue.Add(old);
+                    if (blocked[order[j] * 2] < blocked[order[i] * 2])
+                    {
+                        int t = order[i];
+                        order[i] = order[j];
+                        order[j] = t;
+                    }
                 }
             }
+
+            List<int> spans = new List<int>();
+            int cursor = edge.Left;
+            for (int i = 0; i < pairs; i++)
+            {
+                int left = blocked[order[i] * 2];
+                int right = blocked[order[i] * 2 + 1];
+                if (left > cursor)
+                {
+                    spans.Add(cursor);
+                    spans.Add(left);
+                }
+                if (right > cursor) cursor = right;
+            }
+            if (cursor < edge.Right)
+            {
+                spans.Add(cursor);
+                spans.Add(edge.Right);
+            }
+
+            edge.VisibleSpans = spans.ToArray();
         }
 
-        /// <summary>Collect ledges visible on the given monitor (physical coordinates), topmost first.</summary>
-        public void Collect(Rectangle monitorBounds, List<SnowLedge> output)
+        /// <summary>Returns the previous geometry of a window, or null when it is new.</summary>
+        public WindowEdge FindPrevious(IntPtr hwnd)
         {
-            output.Clear();
-            for (int i = 0; i < ledges.Count; i++)
+            WindowEdge edge;
+            if (previous.TryGetValue(hwnd, out edge)) return edge;
+            return null;
+        }
+
+        /// <summary>Remembers the current geometry so the next refresh can detect movement.</summary>
+        public void CommitSnapshot()
+        {
+            previous.Clear();
+            for (int i = 0; i < windows.Count; i++)
             {
-                SnowLedge ledge = ledges[i];
-                if (ledge.Top < monitorBounds.Top || ledge.Top >= monitorBounds.Bottom) continue;
-                if (ledge.Right <= monitorBounds.Left || ledge.Left >= monitorBounds.Right) continue;
-                output.Add(ledge);
+                previous[windows[i].Hwnd] = windows[i];
             }
         }
-    }}
+    }
+}

@@ -1,7 +1,7 @@
 # 交接文档：下雪特效（GPU 原生重写）
 
 > 面向接管本任务的其他 AI。读完本文应能独立继续开发、验证和发布。
-> 最后更新：2026-12-09，对应 `feature/window-snow` 提交 `c604260`。
+> 最后更新：2026-12-09，对应 `feature/window-snow`（v2.2：雪花与积雪物理/绘制重写）。
 
 ## 0. 一句话现状
 
@@ -28,9 +28,11 @@ src/Native.cs         Win32 P/Invoke（窗口、分层窗口、显示器、DIB�
 src/NativeMore.cs     Win32 P/Invoke（消息循环、托盘、菜单、设置窗口、GDI 绘制辅助）
 src/IOverlay.cs       叠层接口 IOverlay + 共享窗口类（WM_NCHITTEST=HTTRANSPARENT）
 src/GpuContext.cs     D3D11 设备 / DXGI 工厂 / DComp 设备 / D2D 设备上下文 / 白色画刷
-src/GpuOverlayWindow.cs  GPU 叠层：合成交换链、DIP 渲染、雪花/地面积雪/窗沿雪棱绘制
-src/WindowTracker.cs  可见窗口枚举、窗沿跟踪、移动/关闭检测、最大化与贴顶窗口排除
-src/SnowEngine.cs     雪花/风力/落地粒子/地面积雪（原 index.html 逐行移植）+ 窗沿碰撞与抖落
+src/GpuOverlayWindow.cs  GPU 叠层：合成交换链、DIP 渲染、雪花精灵/地面积雪/窗沿雪棱绘制
+src/LedgeManager.cs   每屏各自的窗沿积雪状态：新建/移动/缩放/关闭检测，抖落粒子与溢出
+src/WindowTracker.cs  可见窗口枚举、z 序与遮挡区间（**只报几何，不存任何积雪状态**）
+src/SnowProfile.cs    积雪轮廓构建（地面曲线 + 窗沿雪棱），GPU 与离线预览共用同一套几何
+src/SnowEngine.cs     雪花/风力/落地粒子/地面与窗沿积雪模拟（v2.2 重写）
 src/SnowRenderer.cs   软件光栅化（仅软件回退路径使用）
 src/OverlayWindow.cs  软件回退：WS_EX_LAYERED + UpdateLayeredWindow
 src/DibPool.cs        软件回退的共享 DIB 池
@@ -51,8 +53,10 @@ src/DebugLog.cs       snow-effect.log（SNOW_DEBUG=1 才写详细日志；错误
 2. GPU 管线：共享一个 D3D11 设备 → 每屏一个 DXGI **composition swapchain**（尺寸 = DIP 分辨率，
    预乘 alpha）→ Direct2D 目标位图绘制 → `Present(0)`；
    合成视觉矩阵按 `dpi/96` 缩放，把 DIP 内容放大到物理像素（与 Chromium 合成 CSS 画布一致）。
-3. 每帧流程（渲染线程，60Hz）：`窗口跟踪刷新(每8帧) → 逐屏 Update(鼠标→物理转DIP→OnMouse→模拟) →
-   清空 → 画雪花(光晕+核心) → 画地面积雪(贝塞尔路径) → 画各窗口雪棱 → EndDraw → Present`。
+3. 每帧流程（渲染线程，60Hz）：`窗口跟踪刷新(每8帧) → 逐屏 Update(LedgeManager 同步窗沿 → 物理 → 模拟) →
+   清空 → 画雪花(精灵图) → 画地面积雪(贝塞尔路径) → 画各窗口雪棱 → EndDraw → Present`。
+   窗沿积雪由**每个叠层自己持有**（`LedgeManager`），不再挂在全局共享对象上，
+   否则跨屏不同 DPI 的窗口会互相冲掉对方的雪。
 4. 无 WinForms：托盘/设置/控制条全部原生实现，避免 WinForms 常驻内存。
 5. 回退：GPU 初始化失败或 `SNOW_RENDERER=cpu` → 软件分层窗口路径。
 
@@ -77,26 +81,33 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 - 三屏 GPU 渲染（主屏 3072×1920@200%、两侧 1920×1080@100%）正常；
 - 鼠标穿透正常（用户确认可操作电脑），设置窗口可开关/应用，托盘在受限会话用控制条兜底；
-- 内存：私有提交 ~70 MB 且长时间稳定（曾因每帧新建路径几何体缓慢涨到 84 MB，已用几何体缓存 + 每 10 秒 GC 修好）；
-- CPU：约 20–30% 单核（帧耗时 1.2–5 ms）；
-- 雪花/地面积雪渲染与原始 `index.html` 逻辑一致（物理参数逐行移植）；
-- 窗沿积雪逻辑已生效：`SNOW_DEBUG` 日志出现 `caps ledges=N withSnow>0 maxCap≈9.00`；
-- 最大化窗口、顶边贴屏幕顶部的窗口已排除（不积雪、不碰撞、不抖落）。
+- 内存：私有提交 ~70 MB 且长时间稳定；
+- CPU：帧耗时与旧版同量级（小窗实测 0.74 ms/帧，CPU 回退路径 0.29 ms/帧）；
+- **v2.2 物理与绘制重写**（本轮）：
+  - 雪花有远近层次（`Depth` 驱动大小/速度/亮度）、有界摆动、缓慢环境风、近处闪烁；
+  - 窗沿积雪改为**休止角松弛堆积**（`LedgeSlope = 0.75`），长成起伏雪堆而不是平白条；
+  - 抖落按拖动方向**反向抛出**粒子，窗口下沉时雪直接掉落，缩小时按世界坐标重排并溢出，关闭时全部落下；
+  - 被其它窗口盖住的顶边**不积雪也不绘制**（`VisibleSpans` 区间减法）；
+  - 积雪状态改为**每屏各自持有**，修掉跨屏不同 DPI 互相冲掉积雪的问题；
+  - 绘制改为**雪片精灵图**（一次 `DrawBitmap` 代替光晕+核心两次 `FillEllipse`）；
+  - 几何体改为「缓存 + 阈值重建 + 限频重建（90 ms）+ 及时 Dispose」，`PathGeometry` 无法原地复用（见第 7 节）；
+  - 「积雪高度」死参数接回物理，改名「积雪深度」，默认 12 px。
+- 离线验证（不打扰桌面）：`D:\AgentWorkspaces\snow-fx-optimize-20261209\harness` 里的
+  `preview.exe` 用仓库物理渲染 PNG，可复现 default / drag / dragdown / resize 四个场景；
+- 小窗冒烟（`SNOW_TEST_SMALL=1`）：GPU 与 `SNOW_RENDERER=cpu` 两条路径都稳定运行，
+  `exstyle=0x082800A8`（含 `WS_EX_LAYERED`）保持不变。
 
 ## 6. 待办（按优先级）
 
-1. **验收窗口积雪/抖落**（最重要）：
-   - 切到 `feature/window-snow` 构建运行；
-   - 拖一个普通窗口观察：顶边应逐渐堆起白色雪棱（高度上限 9 DIP）；拖动/缩放/关闭该窗口时雪应散落成粒子；
-   - 若视觉不满意，调参位置：`SnowEngine.LandOnLedge`（增长系数 `*1.6`、上限 `9.0`）、`SnowEngine.ShedLedge`（粒子数量/速度）、
-     `GpuOverlayWindow.BuildCap`（雪棱底边偏移 `top + 6`）。
-   - **注意**：当前桌面窗口背景多为浅色，白色雪棱在浅色标题栏上不易看清，验收时把窗口拖到深色壁纸/深色应用上。
+1. **全屏验收本轮改动**（需要用户同意，见第 9 节）：跑 `dist\下雪特效.exe`（不带 `SNOW_TEST_SMALL`），
+   看：雪花有没有远近层次和飘摆、窗沿雪堆是不是起伏的雪堆、拖动窗口时雪是否被甩向反方向、
+   被别的窗口盖住的顶边是否没有积雪、多屏之间是否互不干扰。
 2. **合并到 master**：验收通过后 `git checkout master && git merge --ff-only feature/window-snow`，
-   重新 `build.ps1`，推送；并把 `README.md` 补上「窗口积雪」功能说明。
+   重新 `build.ps1`，推送（记得走 Clash 代理）。
 3. **CPU 继续优化**（可选）：
    - 非活动屏幕降帧（鼠标不在的屏 30fps）；
    - 三屏合并为一次提交/减少 `Present` 次数；
-   - 雪花批量绘制（当前每片一次 FillEllipse×2，光晕+核心）。
+   - 雪片精灵可以再按尺寸分档，减少大图缩小的采样开销。
 4. 可选：安装包/开机自启脚本（当前只有便携 exe）。
 
 ## 7. 已知坑与证据（务必看）
@@ -106,8 +117,15 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 | 整个桌面鼠标点击失效 | 只靠 `HTTRANSPARENT`，跨进程不生效 | 叠层必须带 `WS_EX_LAYERED`（现已是） |
 | 设置窗口/其他窗口点不动 | 同上 | 同上 |
 | 积雪雪面是一条直线、鼠标清雪“无效” | 积雪填充起点用了雪面最高点，把起伏和缺口都盖住 | 改为从最低点开始填充（已修） |
-| 窗口积雪完全不生效 | `SnowLedge.Heights` 从未分配（`Reset` 没被调用） | 叠层同步窗沿时 `EnsureBuckets` 分配（已修） |
-| 内存 2 分钟从 70 涨到 84 MB | 每帧新建 D2D 路径几何体 | 几何体缓存 + 阈值 0.15 DIP 重建 + 每 10 秒 GC（已修） |
+| 窗口积雪完全不生效 | `SnowLedge.Heights` 从未分配（`Reset` 没被调用） | 叠层同步窗沿时 `EnsureBuckets` 分配（已修，v2.2 已换成 `LedgeManager`） |
+| 内存 2 分钟从 70 涨到 84 MB | 每帧新建 D2D 路径几何体 | 几何体缓存 + 阈值重建（已修） |
+| **帧耗时偶发 33/76 ms** | **`PathGeometry` 不能原地 refill**，第二次 `Open()` 直接抛 `SharpDXException`；旧代码每帧重建几百段贝塞尔 | 只能「缓存 + 阈值/限频重建 + 及时 Dispose」；实测第二次 `Open()` 必抛，别再尝试原地复用 |
+| 雪花只会直上直下 | 原版 `index.html` 定义了 `swing/swingSpeed/swingAmp` 却从未使用 | v2.2 用 `SwayPhase/SwayAmp` 实现有界摆动 + 环境风 |
+| 窗沿积雪是一条平白杠 | 高度数组直接累加并被 `Math.Min(v, 9)` 硬顶 | v2.2 改成休止角松弛堆积（`LedgeSlope = 0.75`） |
+| 跨屏不同 DPI 的窗口互相冲掉积雪 | `Heights` 挂在全局共享的 `SnowLedge` 对象上 | v2.2 改成每个叠层各自持有（`LedgeManager`） |
+| 被遮挡的窗口顶边也在积雪/绘制 | 没算 z 序遮挡 | v2.2 用 `VisibleSpans`（区间减法）只画看得见的段 |
+| 改设置时满屏雪突然跳位 | `ApplySettings` 每次都 `InitFlakes()` 重生成全部雪花 | v2.2 改成数量变了才重建，否则只改半径 |
+| 「积雪高度」滑杆无效 | 该值从未参与物理计算（原版同样是死参数） | v2.2 改名「积雪深度」并接回物理 |
 | 雪花/雪棱“看不见” | 白色 0.9 叠加在浅色窗口上 | 不是 bug；验证请用深色背景 |
 | 托盘图标没有 | 受限会话里 `Shell_NotifyIcon` 返回 False（Access Denied） | 自动显示右下角控制条（预期行为） |
 | `git push` 连接被重置 | 本机直连 GitHub 不通 | 用本机 Clash 代理：先探测 `127.0.0.1` 上的 mixed-port（本次为 27827/27828），`git -c http.proxy=http://127.0.0.1:<port> push`；或用 GitHub API |
@@ -120,7 +138,14 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 4. 鼠标点击其他窗口正常（穿透），设置窗口可开、可应用；
 5. 深色背景上可见雪花与光晕；
 6. `SNOW_DEBUG` 日志中 `caps ledges` 行：普通窗口 `withSnow>0`，最大化窗口不计入；
-7. 拖动普通窗口后雪散落、随后在新位置继续堆积。
+7. 拖动普通窗口后雪散落、随后在新位置继续堆积；
+8. **离线复现**（不需要占用桌面）：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File D:\AgentWorkspaces\snow-fx-optimize-20261209\harness\build-preview.ps1
+   & D:\AgentWorkspaces\snow-fx-optimize-20261209\harness\preview.exe <outDir> 1200 default
+   & D:\AgentWorkspaces\snow-fx-optimize-20261209\harness\preview.exe <outDir> 480 drag
+   ```
+   看 PNG：雪棱应是起伏的雪堆；drag 场景拖动后雪应被甩到窗口左侧。
 
 ## 9. 对用户环境的约束（第一原则）
 

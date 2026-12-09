@@ -28,6 +28,9 @@ namespace SnowEffect
         private WindowTracker windowTracker;
         private string lastMonitorSignature = "";
         private int frames;
+        private double frameAccumMs;
+        private double frameMaxMs;
+        private double trackerMs;
         private readonly Stopwatch frameWatch = new Stopwatch();
         private Thread renderThread;
         private volatile bool running = true;
@@ -123,7 +126,12 @@ namespace SnowEffect
             Native.POINT pt;
             if (!Native.GetCursorPos(out pt)) pt = new Native.POINT(-1, -1);
 
-            if (windowTracker != null && frames % 8 == 1) windowTracker.Refresh();
+            if (windowTracker != null && frames % 8 == 1)
+            {
+                long r0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                windowTracker.Refresh();
+                trackerMs = (System.Diagnostics.Stopwatch.GetTimestamp() - r0) / (System.Diagnostics.Stopwatch.Frequency / 1000.0);
+            }
 
             frameWatch.Reset();
             frameWatch.Start();
@@ -142,13 +150,23 @@ namespace SnowEffect
                 }
             }
             frameWatch.Stop();
+            double frameMs = frameWatch.Elapsed.TotalMilliseconds;
+            frameAccumMs += frameMs;
+            if (frameMs > frameMaxMs) frameMaxMs = frameMs;
 
             if (frames % 600 == 0)
             {
-                // Reclaim managed/COM wrappers created by the per-frame draw calls.
-                GC.Collect(2, GCCollectionMode.Forced, true);
-                GC.WaitForPendingFinalizers();
-                DebugLog.Write("frames=" + frames + " frameMs=" + frameWatch.Elapsed.TotalMilliseconds.ToString("F2") + " overlays=" + overlays.Count);
+                // Reclaim the managed wrappers the draw calls leave behind. A non blocking
+                // collection keeps the frame rate smooth: a forced gen2 collection would show
+                // up as a short freeze every ten seconds.
+                GC.Collect(2, GCCollectionMode.Optimized, false);
+                DebugLog.Write("frames=" + frames +
+                    " frameAvgMs=" + (frameAccumMs / 600.0).ToString("F2") +
+                    " frameMaxMs=" + frameMaxMs.ToString("F2") +
+                    " trackerMs=" + trackerMs.ToString("F2") +
+                    " overlays=" + overlays.Count);
+                frameAccumMs = 0;
+                frameMaxMs = 0;
             }
 
             // Detect monitor hot-plug / resolution / DPI changes once a second.
@@ -229,7 +247,7 @@ namespace SnowEffect
                 try
                 {
                     DebugLog.Write("software monitor bounds=" + m.Bounds + " dpi=" + m.Dpi + " systemDpi=" + systemDpi);
-                    overlays.Add(new OverlayWindow(m.Bounds, m.Dpi, systemDpi, settings, seed++));
+                    overlays.Add(new OverlayWindow(windowTracker, m.Bounds, m.Dpi, systemDpi, settings, seed++));
                 }
                 catch (Exception ex)
                 {
@@ -313,7 +331,7 @@ namespace SnowEffect
         private void ApplySettings(SnowSettings s)
         {
             DebugLog.Write("applied size=" + s.Size + " quantity=" + s.Quantity + " speed=" + s.Speed +
-                " accumulation=" + s.Accumulation + " accumulationSpeed=" + s.AccumulationSpeed);
+                " depth=" + s.Accumulation + " accumulationSpeed=" + s.AccumulationSpeed);
             settings.Size = s.Size;
             settings.Quantity = s.Quantity;
             settings.Speed = s.Speed;

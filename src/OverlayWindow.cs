@@ -31,13 +31,15 @@ namespace SnowEffect
         public uint Dpi;
         public bool DipScaled;
 
+        private readonly LedgeManager ledgeManager;
+
         private IntPtr hdcMem;
         private IntPtr bits;
         private DibPool.Surface surface;
         private IntPtr sizePtr, srcPtr, blendPtr;
         private int bitmapWidth, bitmapHeight;
 
-        public OverlayWindow(Rectangle physicalBounds, uint dpi, uint systemDpi, SnowSettings settings, int seed)
+        public OverlayWindow(WindowTracker tracker, Rectangle physicalBounds, uint dpi, uint systemDpi, SnowSettings settings, int seed)
         {
             PhysicalBounds = physicalBounds;
             Dpi = dpi;
@@ -114,6 +116,7 @@ namespace SnowEffect
 
             Engine = new SnowEngine(DipWidth, DipHeight, settings, seed);
             Renderer = new SnowRenderer(bits, DipWidth, DipHeight);
+            ledgeManager = new LedgeManager(tracker, Engine, physicalBounds, Scale);
 
             DebugLog.Write("overlay hwnd=" + Handle + " bounds=" + physicalBounds + " dpi=" + dpi +
                 " mode=" + (DipScaled ? "dip" : "native") + " bitmap=" + bitmapWidth + "x" + bitmapHeight);
@@ -134,6 +137,7 @@ namespace SnowEffect
             double localY = (cursorY - PhysicalBounds.Y) / Scale;
 
             PhaseWatch.Restart();
+            ledgeManager.Sync();
             Engine.OnMouse(localX, localY);
             Engine.Update();
             LastEngineMs = PhaseWatch.Elapsed.TotalMilliseconds;
