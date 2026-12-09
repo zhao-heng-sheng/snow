@@ -207,7 +207,7 @@ namespace SnowEffect
                     if (pair.Value.View.SpanCount > 0)
                     {
                         summary.Append(" [top=").Append(pair.Value.View.Top.ToString("F1"))
-                            .Append(" maxVis=").Append(MaxOf(pair.Value.View.Vis).ToString("F2"))
+                            .Append(" maxVis=").Append(MaxOf(pair.Value.View.Shown).ToString("F2"))
                             .Append(" maxWet=").Append(MaxOf(pair.Value.View.Wet).ToString("F2"))
                             .Append("]");
                     }
@@ -239,8 +239,8 @@ namespace SnowEffect
             foreach (KeyValuePair<IntPtr, LedgeManager.LedgeState> pair in ledgeManager.Ledges)
             {
                 LedgeView view = pair.Value.View;
-                if (view.SpanCount == 0 || view.Vis == null) continue;
-                if (!HasSnow(view.Vis, 0.04)) continue;
+                if (view.SpanCount == 0 || view.Shown == null) continue;
+                if (!HasSnow(view.Shown, 0.04)) continue;
 
                 ctx.Transform = new RawMatrix3x2(1f, 0f, 0f, 1f, (float)view.Left, (float)view.Top);
                 for (int s = 0; s < view.SpanCount; s++)
@@ -286,7 +286,7 @@ namespace SnowEffect
             foreach (KeyValuePair<IntPtr, LedgeManager.LedgeState> pair in ledgeManager.Ledges)
             {
                 LedgeView view = pair.Value.View;
-                double[] heights = view.Vis;
+                double[] heights = view.Shown;
                 if (heights == null || heights.Length < 2 || view.SpanCount == 0)
                 {
                     DropCache(pair.Key);
@@ -376,9 +376,9 @@ namespace SnowEffect
             foreach (KeyValuePair<IntPtr, LedgeManager.LedgeState> pair in ledgeManager.Ledges)
             {
                 LedgeView view = pair.Value.View;
-                if (view.Vis == null) continue;
+                if (view.Shown == null) continue;
                 int key = pair.Key.ToInt32();
-                drawn = DrawGlintsFor(ctx, view.Vis, key, view.Left, view.Top, drawn);
+                drawn = DrawGlintsFor(ctx, view.Shown, key, view.Left, view.Top, drawn);
                 if (drawn >= 48) return;
             }
         }
@@ -427,7 +427,7 @@ namespace SnowEffect
             foreach (KeyValuePair<IntPtr, LedgeManager.LedgeState> pair in ledgeManager.Ledges)
             {
                 LedgeView view = pair.Value.View;
-                budget = DrawWetFor(ctx, view.Vis, view.Wet, view.Left, view.Top, budget);
+                budget = DrawWetFor(ctx, view.Shown, view.Wet, view.Left, view.Top, budget);
                 if (budget <= 0) break;
             }
             ctx.Transform = new RawMatrix3x2(1f, 0f, 0f, 1f, 0f, 0f);

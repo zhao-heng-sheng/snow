@@ -1,22 +1,25 @@
 # 交接文档：下雪特效（GPU 原生重写）
 
 > 面向接管本任务的其他 AI。读完本文应能独立继续开发、验证和发布。
-> 最后更新：2026-12-09，对应分支 `feature/fx-v24`（v2.4：通透渲染 + 显示平滑 + 鼠标热场融化 + 抖落物理）。
+> 最后更新：2026-12-09，对应分支 `feature/fx-v24`（v2.4：通透渲染 + 显示平滑 + 鼠标热场融化 + 抖落物理；v2.5：百分比积雪深度 / 落点判定 / 窗角圆肩 / 融化可调 / 托盘设置 / 落地涌浪）。
 > 设计文档：`D:\AgentWorkspaces\snow-fx-optimize-20261209\雪效改进方案-v2.4.md`；
-> 实施与验收记录：仓库内 `docs/v2.4-implementation.md`（任务工作区同名文档 `雪效改进实施记录-v2.4.md` 为完整版）。
+> 实施与验收记录：仓库内 `docs/v2.4-implementation.md`、`docs/v2.5-implementation.md`（任务工作区同名文档 `雪效改进实施记录-v2.4.md`、`雪效改进实施记录-v2.5.md` 为完整版）。
 
 ## 0. 一句话现状
 
 原 Electron 下雪特效已重写为**原生单进程 GPU 程序**（.NET Framework + D3D11/Direct2D/DirectComposition），
 内存约 75 MB、CPU 约 12–20% 单核。鼠标穿透、设置窗口、托盘/控制条、多屏都已验证。
-v2.4 的四项改进（四层雪体、显示高度低通 + 脏块重建、鼠标热场融化、摩擦+惯性抖落与质量账本）已实现，
-22 项 headless 量化验收全部通过；**尚未做全屏主观验收，也尚未合并到 master**。
+v2.4 的四项改进（四层雪体、显示高度低通 + 脏块重建、鼠标热场融化、摩擦+惯性抖落与质量账本）已实现；
+v2.5 在 v2.4 之上按用户六条反馈继续改：积雪深度改成百分比（0-100%）、空中雪落到**雪面**、
+窗沿两端 smoothstep 圆肩、融化速度/范围可调、设置入口收进托盘并修多屏缩放、抖落团块落地不再顶出雪柱。
+30 项 headless 量化验收全部通过（`harness/simcheck.exe`），窗角另有 `harness/cornerpreview.exe` 复验；
+**尚未做全屏主观验收，也尚未合并到 master**。
 
 ## 1. 仓库与分支
 
 - 仓库：`https://github.com/zhao-heng-sheng/snow`
 - `master` = v2.3 稳定 GPU 版（不含 v2.4 改动）
-- `feature/fx-v24` = master + v2.4 全部实现（本轮），**未合并**
+- `feature/fx-v24` = master + v2.4 + v2.5 全部实现（本轮），**未合并**
 - 当前工作副本在 `feature/fx-v24` 上；`dist\` 里的 exe 可能仍是旧版本，验证请用
   `D:\AgentWorkspaces\snow-fx-optimize-20261209\harness\build-app.ps1` 输出到独立目录，
   避免被正在运行的 `dist\下雪特效.exe` 占用文件。
@@ -88,7 +91,8 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 ## 5. 已完成并已验证
 
 - 三屏 GPU 渲染（主屏 3072×1920@200%、两侧 1920×1080@100%）正常；
-- 鼠标穿透正常（用户确认可操作电脑），设置窗口可开关/应用，托盘在受限会话用控制条兜底；
+- 鼠标穿透正常（用户确认可操作电脑），设置窗口可开关/应用；v2.5 起浮动控制条已删除，
+  设置只从托盘图标打开（挂图标失败时 2 s × 15 次重试，explorer 晚就绪也能补上）；
 - 内存：私有提交 ~72 MB 且长时间稳定；
 - CPU：帧耗时与旧版同量级（小窗实测 0.74 ms/帧，CPU 回退路径 0.29 ms/帧）；
 - **v2.3 白斑修复 + 按面积下雪**（本轮）：
@@ -109,7 +113,8 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
   - 「积雪高度」死参数接回物理，改名「积雪深度」，默认 12 px。
 - 离线验证（不打扰桌面）：`D:\AgentWorkspaces\snow-fx-optimize-20261209\harness` 里的
   `preview.exe` 用仓库物理 + **真实 CPU 渲染器**出 PNG，可复现 default / melt / drag / dragdown / resize / close；
-  `simcheck.exe` 跑 22 项 headless 量化验收（平滑/融化/抖落/账本）；
+  `simcheck.exe` 跑 30 项 headless 量化验收（平滑/融化/抖落/账本/积雪深度/落点/落地涌浪）；
+  `cornerpreview.exe` 用同一物理脊出 4× 放大的窗角对照图（`corner-v24.png` 方角 / `corner-v25.png` 圆肩）；
   `ctrl-dev.ps1` 在 400×300 受控小窗里做 GPU / CPU 双路径截图对比；
   `build-app.ps1` 把应用编译到独立目录（不覆盖被占用的 `dist\`）。
 - **v2.4 本轮**：
@@ -121,12 +126,21 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
     慢下沉 0 掉落，500 DIP/s 拖 0.5 s 掉雪 44%，2 DIP/帧抖动只掉 0.43%；
   - CPU 回退路径同步（并修掉旧的灰底 `memset 0xE6` 与未预乘两个 bug）；
   - 全屏 1920×1080 单屏实测 `frameAvgMs≈1.27`（v2.3 基线 0.93）、CPU≈12%、私有≈75 MB。
+- **v2.5 本轮**（用户六条反馈，详见 `docs/v2.5-implementation.md`）：
+  - 积雪深度滑块改百分比 0-100%（`SnowSettings.DepthPercent`，40 DIP 满量程）；`MaxDepth` 与地面 `GroundLimit` 共用该上限；
+  - 落点判定比较**积雪表面**而不是窗框：`crossed || buried` 两条命中路径，插值读 `LedgeSurfaceHeight`，雪花不再穿过雪体（26905 次穿越零漏落）；
+  - 窗沿两端显示曲线加 smoothstep 圆肩（`SnowLook.CornerTaper=28 DIP` + `EndEnvelope`），只作用于被其它窗口遮挡的端，物理脊不动；
+  - 融化速度 0.2-3.0×（默认 1.0，90% 融穿 0.367 s）、融化范围 6-40 DIP 进设置面板，松手即生效；
+  - 删除浮动控制条，设置改由托盘打开（`WM_APP+2`）；设置窗口 PMv2 + 光标所在屏工作区自适应 + `WM_DPICHANGED` 重排，跨屏不再字号/尺寸错位；单实例互斥，重复启动只弹设置；
+  - 落地涌浪：`DepositHalfWidth` 按落量铺开 + 整堆释放 `HoldStagger=0.02 s` 错峰 + 显示高度限速；
+    单帧单桶最大 0.065 DIP、单帧 200 DIP 区间最大 0.170 DIP，账本误差 0.00%。
 
 ## 6. 待办（按优先级）
 
-1. **全屏主观验收 v2.4**（需要用户同意，见第 9 节）：跑 `dist\下雪特效.exe`（不带 `SNOW_TEST_SMALL`）：
-   雪体是否通透（贴窗栏处透、顶部实）、窗沿雪面有没有高光与闪点、鼠标停在雪堆上是否渐进融化并留湿痕、
-   拖动窗口时雪是否从尾部成团落下、慢慢下沉是否不掉雪；重点确认融化速度是否偏快（可调 `MeltRate` / `power` 上限）。
+1. **全屏主观验收 v2.5**（需要用户同意，见第 9 节）：跑 `dist\下雪特效.exe`（不带 `SNOW_TEST_SMALL`）：
+   积雪深度推到 100% 看是否封顶、空中雪落到窗沿雪面是否堆高、窗角两端是否圆肩、
+   融化速度/范围滑块推到底是否够快、托盘图标能否打开设置且换屏后字号不变、
+   拖动窗口让雪团落到底部时是否还会顶出一根雪柱。
 2. **合并到 master**：验收通过后 `git checkout master && git merge --ff-only feature/fx-v24`，重新 `build.ps1`，推送（走 Clash 代理）。
 3. **性能与观感微调**（可选）：
    - 三层 rim 描边约占 0.3 ms；如果全屏 `frameAvgMs` 超预算，可用 `SNOW_NORIM=1` 对比后减一层或只给雪棱画光晕；

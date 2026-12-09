@@ -18,13 +18,26 @@ namespace SnowEffect
         public int Speed = 2;
 
         /// <summary>
-        /// How deep the snow may pile up, in DIP. It limits the ridge on the window edges and
-        /// the drift on the bottom of the screen.
+        /// How deep the snow may pile up, in percent (0 = no snow, 100 = the deepest drift the
+        /// effect allows). The physical depth is derived from it by
+        /// <see cref="SnowEngine.MaxDepth"/>; the same percentage drives the ridge on the window
+        /// edges and the drift on the bottom of the screen.
         /// </summary>
-        public int Accumulation = 16;
+        public int DepthPercent = 40;
 
         /// <summary>How fast the snow piles up.</summary>
         public double AccumulationSpeed = 0.2;
+
+        /// <summary>
+        /// Multiplier of the cursor melting rate (1.0 = the v2.4 speed). Exposed in the settings
+        /// window because how fast snow gives way to a warm cursor is a matter of taste.
+        /// </summary>
+        public double MeltSpeed = 1.0;
+
+        /// <summary>
+        /// Radius the cursor heats, in DIP. Larger means a wider patch of snow gives way.
+        /// </summary>
+        public double MeltRadius = 20.0;
 
         public SnowSettings Clone()
         {
@@ -32,8 +45,10 @@ namespace SnowEffect
             s.Size = Size;
             s.Quantity = Quantity;
             s.Speed = Speed;
-            s.Accumulation = Accumulation;
+            s.DepthPercent = DepthPercent;
             s.AccumulationSpeed = AccumulationSpeed;
+            s.MeltSpeed = MeltSpeed;
+            s.MeltRadius = MeltRadius;
             return s;
         }
 
@@ -111,8 +126,31 @@ namespace SnowEffect
         /// </summary>
         public double[] Vis = new double[0];
 
+        /// <summary>
+        /// Displayed thickness with the rounded ends applied (<see cref="SnowLook.EndEnvelope"/>).
+        /// This is what the renderers and the landing flakes use, so snow lands exactly on the
+        /// surface the user sees instead of sinking into the unshaped physical ridge.
+        /// </summary>
+        public double[] Display = new double[0];
+
+        /// <summary>
+        /// Width of the rounded shoulder at the left / right end (DIP); 0 disables the taper for
+        /// that end. An end that is off-screen keeps its full height, otherwise the snow would
+        /// visibly thin out at the screen border where it actually continues.
+        /// </summary>
+        public double TaperLeft, TaperRight;
+
         /// <summary>Display velocity of the low pass, so acceleration stays bounded too.</summary>
         public double[] VisStep = new double[0];
+
+        /// <summary>
+        /// The array every renderer should draw: the shaped display curve when it exists, the
+        /// plain low pass otherwise (first frames, or a ledge that was just resized).
+        /// </summary>
+        public double[] Shown
+        {
+            get { return (Display != null && Display.Length >= 2) ? Display : Vis; }
+        }
 
         /// <summary>Sub-bucket part of the world-space lag that has not been applied yet.</summary>
         public double ShiftAccum;
@@ -212,7 +250,6 @@ namespace SnowEffect
         public const double HoldStagger = 0.02;     // release stagger when a whole pile is dropped (s)
 
         // melting
-        public const double MeltRadius = 16.0;
         public const double HeatRise = 0.35;
         public const double HeatTau = 0.45;
         public const double HeatMax = 1.5;
@@ -225,12 +262,42 @@ namespace SnowEffect
         public const double DropGravity = 0.06;     // per frame^2
 
         /// <summary>
+        /// Depth of a 100 % snow cover (DIP). The settings slider reads as a percentage, and
+        /// this is what 100 % means physically; 40 % is the old v2.4 default of 16 DIP.
+        /// </summary>
+        public const double DepthMaxDip = 40.0;
+
+        /// <summary>Allowed range of the melt speed multiplier (see <see cref="SnowSettings.MeltSpeed"/>).</summary>
+        public const double MeltSpeedMin = 0.2;
+        public const double MeltSpeedMax = 3.0;
+
+        /// <summary>Allowed range of the cursor heat radius (DIP, see <see cref="SnowSettings.MeltRadius"/>).</summary>
+        public const double MeltRadiusMin = 6.0;
+        public const double MeltRadiusMax = 40.0;
+
+        /// <summary>
         /// How deep the snow may pile up (DIP). Taken from the settings, so the depth of the
         /// ridge and of the ground drift follow the same slider.
         /// </summary>
         public double MaxDepth
         {
-            get { return Math.Max(0.0, Settings.Accumulation); }
+            get
+            {
+                double pct = SnowLook.Clamp(Settings.DepthPercent, 0.0, 100.0);
+                return DepthMaxDip * pct / 100.0;
+            }
+        }
+
+        /// <summary>Melting rate in DIP/s at full heat, after the user multiplier.</summary>
+        public double MeltRateEffective
+        {
+            get { return MeltRate * SnowLook.Clamp(Settings.MeltSpeed, MeltSpeedMin, MeltSpeedMax); }
+        }
+
+        /// <summary>Radius the cursor heats (DIP), after the user setting.</summary>
+        public double MeltRadiusEffective
+        {
+            get { return SnowLook.Clamp(Settings.MeltRadius, MeltRadiusMin, MeltRadiusMax); }
         }
 
         public double Width;
@@ -438,6 +505,7 @@ namespace SnowEffect
             CursorSpeed = speed;
             // Resting on the snow is a slow melt; moving the cursor keeps feeding it heat.
             double power = 0.15 + 0.07 * Math.Min(1.0, speed / 600.0);
+            double meltRadius = MeltRadiusEffective;
 
             // Ground drift near the cursor.
             if (GroundHeat != null && GroundHeat.Length == SnowHeight.Length && SnowHeight.Length > 1)
@@ -446,15 +514,15 @@ namespace SnowEffect
                 if (idx >= 0 && idx < SnowHeight.Length)
                 {
                     double snowY = Height - SnowHeight[idx];
-                    if (y > snowY - MeltRadius && y < Height + 10)
+                    if (y > snowY - meltRadius && y < Height + 10)
                     {
-                        int radius = (int)Math.Ceiling(MeltRadius / SPACING) + 1;
+                        int radius = (int)Math.Ceiling(meltRadius / SPACING) + 1;
                         int from = Math.Max(0, idx - radius);
                         int to = Math.Min(SnowHeight.Length, idx + radius + 1);
                         for (int i = from; i < to; i++)
                         {
                             double bucketX = (i + 0.5) * SPACING;
-                            double kernel = SnowLook.MeltKernel((bucketX - x) / MeltRadius);
+                            double kernel = SnowLook.MeltKernel((bucketX - x) / meltRadius);
                             if (kernel <= 0) continue;
                             GroundHeat[i] += power * kernel * dt / HeatRise;
                             if (GroundHeat[i] > HeatMax) GroundHeat[i] = HeatMax;
@@ -474,13 +542,13 @@ namespace SnowEffect
                 double top = lv.Top - lv.Heights[idx] * 0.5;
                 if (Math.Abs(y - top) > 30) continue;
 
-                int radius = (int)Math.Ceiling(MeltRadius / SPACING) + 1;
+                int radius = (int)Math.Ceiling(meltRadius / SPACING) + 1;
                 int from = Math.Max(0, idx - radius);
                 int to = Math.Min(lv.Heights.Length, idx + radius + 1);
                 for (int i = from; i < to; i++)
                 {
                     double bucketX = lv.Left + (i + 0.5) * SPACING;
-                    double kernel = SnowLook.MeltKernel((bucketX - x) / MeltRadius);
+                    double kernel = SnowLook.MeltKernel((bucketX - x) / meltRadius);
                     if (kernel <= 0) continue;
                     lv.Heat[i] += power * kernel * dt / HeatRise;
                     if (lv.Heat[i] > HeatMax) lv.Heat[i] = HeatMax;
@@ -507,6 +575,7 @@ namespace SnowEffect
             if (buckets < 2) buckets = 2;
             if (ledge.Heights == null) ledge.Heights = new double[0];
             if (ledge.Vis == null) ledge.Vis = new double[0];
+            if (ledge.Display == null) ledge.Display = new double[0];
             if (ledge.VisStep == null) ledge.VisStep = new double[0];
             if (ledge.Heat == null) ledge.Heat = new double[0];
             if (ledge.Wet == null) ledge.Wet = new double[0];
@@ -515,11 +584,13 @@ namespace SnowEffect
             {
                 ledge.Heights = Grow(ledge.Heights, buckets);
                 ledge.Vis = Grow(ledge.Vis, buckets);
+                ledge.Display = Grow(ledge.Display, buckets);
                 ledge.VisStep = Grow(ledge.VisStep, buckets);
                 ledge.Heat = Grow(ledge.Heat, buckets);
                 ledge.Wet = Grow(ledge.Wet, buckets);
                 // A resized array is not a smooth transition: snap instead of chasing.
                 Array.Copy(ledge.Heights, ledge.Vis, buckets);
+                Array.Copy(ledge.Vis, ledge.Display, buckets);
                 Array.Clear(ledge.VisStep, 0, buckets);
                 ledge.ShiftAccum = 0;
                 ledge.CornerPendingL = 0;
@@ -550,11 +621,15 @@ namespace SnowEffect
             if (i < 0 || i >= n) return;
 
             double total = amount;
-            for (int j = -2; j <= 2; j++)
+            // Big lumps get a wider footprint: a clump that slides off a whole window edge
+            // carries far more snow than a single flake, and squeezing it into the flake kernel
+            // would spike the ridge instead of adding to it.
+            int half = SnowLook.DepositHalfWidth(amount, 2, 14);
+            for (int j = -half; j <= half; j++)
             {
                 int idx = i + j;
                 if (idx < 0 || idx >= n) continue;
-                AddLedgeMass(ledge, idx, total * SnowLook.DepositKernel(j, 2));
+                AddLedgeMass(ledge, idx, total * SnowLook.DepositKernel(j, half));
             }
 
             RelaxLedge(ledge, LedgeSlope);
@@ -718,6 +793,7 @@ namespace SnowEffect
 
             ledge.Heights = resized;
             ledge.Vis = (double[])resized.Clone();
+            ledge.Display = (double[])resized.Clone();
             ledge.VisStep = new double[resized.Length];
             ledge.ShiftAccum = 0;
             ledge.CornerPendingL = 0;
@@ -980,7 +1056,11 @@ namespace SnowEffect
                     {
                         double cx = ledge.Left + (weighted / mass) * SPACING;
                         double thickness = Math.Min(MaxDepth, mass / group);
-                        double hold = HoldStagger * (groupIndex % 8);
+                        // Stagger the release along the ridge: if every group lets go in the
+                        // same frame the whole pile lands at once and the ground jumps up as a
+                        // single step. Releasing one group after another reads as the ridge
+                        // collapsing and keeps the deposit flowing in over about a second.
+                        double hold = HoldStagger * groupIndex + Rand() * HoldStagger;
                         SpawnClump(cx, ledge.Top - thickness * 0.5, mass, 0, 0, ledge.Hwnd, hold);
                     }
                     for (int i = start; i < end; i++) h[i] = 0;
@@ -989,6 +1069,7 @@ namespace SnowEffect
             }
             ledge.Heights = new double[0];
             ledge.Vis = new double[0];
+            ledge.Display = new double[0];
             ledge.VisStep = new double[0];
             ledge.ShiftAccum = 0;
             ledge.CornerPendingL = 0;
@@ -1026,18 +1107,19 @@ namespace SnowEffect
                     continue;
                 }
 
-                // Ground first: the screen bottom is the largest catcher.
+                // Ground first: the screen bottom is the largest catcher. The visible surface is
+                // what the clump lands on, so the deposit never appears to float over the drift.
                 int idx = (int)Math.Floor(c.X / SPACING);
                 if (idx < 0) idx = 0;
                 if (idx >= SnowHeight.Length) idx = SnowHeight.Length - 1;
-                double groundY = Height - SnowHeight[idx];
+                double groundY = Height - GetVis(idx);
                 if (c.Y + c.R >= groundY)
                 {
                     double landed = c.Mass * LandGround;
                     DepositGround(c.X, landed);
                     ShedLanded += landed;
                     ShedLost += c.Mass - landed;
-                    Splash(c.X, groundY, 2);
+                    Splash(c.X, groundY, SplashCount(c.Mass));
                     Clumps.RemoveAt(i);
                     continue;
                 }
@@ -1051,19 +1133,32 @@ namespace SnowEffect
                     LedgeView lv = Ledges[li];
                     if (c.X < lv.Left || c.X > lv.Right) continue;
                     if (!lv.ContainsX(c.X)) continue;
-                    if (!(prevY + c.R < lv.Top && c.Y + c.R >= lv.Top)) continue;
+                    double surface = lv.Top - LedgeSurfaceHeight(lv, c.X) - c.R;
+                    if (!(prevY < surface && c.Y >= surface)) continue;
                     if (c.SourceHwnd == lv.Hwnd && (c.ExitSide || c.Fallen < MinFall)) continue;
 
                     double landed = c.Mass * LandLedge;
                     LedgeDeposit(lv, c.X, landed);
                     ShedLanded += landed;
                     ShedLost += c.Mass - landed;
-                    Splash(c.X, lv.Top, 2);
+                    Splash(c.X, surface + c.R, SplashCount(c.Mass));
                     landedOnLedge = true;
                     break;
                 }
                 if (landedOnLedge) Clumps.RemoveAt(i);
             }
+        }
+
+        /// <summary>
+        /// Powder that sprays up when a lump lands: scaled with the lump, otherwise a whole
+        /// collapsed ridge produced the same two dots as a single flake and the big deposit
+        /// looked like it came out of nowhere.
+        /// </summary>
+        private static int SplashCount(double mass)
+        {
+            double n = 1.5 + Math.Sqrt(Math.Max(0.0, mass)) * 0.6;
+            int count = (int)Math.Round(n);
+            return count < 2 ? 2 : (count > 8 ? 8 : count);
         }
 
         private void Splash(double x, double y, int count)
@@ -1120,7 +1215,7 @@ namespace SnowEffect
                     int dropIdx = (int)Math.Floor(p.X / SPACING);
                     if (dropIdx < 0) dropIdx = 0;
                     if (dropIdx >= SnowHeight.Length) dropIdx = SnowHeight.Length - 1;
-                    if (p.Y >= Height - GetHeight(dropIdx))
+                    if (p.Y >= Height - GetVis(dropIdx))
                     {
                         Particles.RemoveAt(i);
                         continue;
@@ -1179,9 +1274,15 @@ namespace SnowEffect
                     LedgeView lv = Ledges[li];
                     if (f.X < lv.Left || f.X > lv.Right) continue;
                     if (!lv.ContainsX(f.X)) continue;
-                    if (previousY < lv.Top - f.R && f.Y >= lv.Top - f.R)
+                    // The flake has to stop on the snow that is already there, not on the bare
+                    // window frame: a full ridge is 20 DIP tall, and testing against lv.Top alone
+                    // let every flake fall straight through it and vanish at the glass line.
+                    double surface = lv.Top - LedgeSurfaceHeight(lv, f.X) - f.R;
+                    bool crossed = previousY < surface && f.Y >= surface;
+                    bool buried = f.Y >= surface && f.Y <= lv.Top;
+                    if (crossed || buried)
                     {
-                        LandOnLedge(f, lv);
+                        LandOnLedge(f, lv, surface);
                         landedOnWindow = true;
                         break;
                     }
@@ -1191,7 +1292,7 @@ namespace SnowEffect
                 int idx = (int)Math.Floor(f.X / SPACING);
                 if (idx < 0) idx = 0;
                 if (idx >= SnowHeight.Length) idx = SnowHeight.Length - 1;
-                double groundY = Height - GetHeight(idx);
+                double groundY = Height - GetVis(idx);
 
                 if (f.Y >= groundY - f.R)
                 {
@@ -1240,6 +1341,7 @@ namespace SnowEffect
             double dt = SnowLook.FrameDt;
             double cool = Math.Exp(-dt / HeatTau);
             double dry = Math.Exp(-dt / WetTau);
+            double meltRate = MeltRateEffective;
             int n = SnowHeight.Length;
             int hotFrom = n, hotTo = -1;
 
@@ -1248,7 +1350,7 @@ namespace SnowEffect
                 double heat = GroundHeat[i];
                 if (heat > 0.001)
                 {
-                    double dh = Math.Min(SnowHeight[i], MeltRate * heat * dt);
+                    double dh = Math.Min(SnowHeight[i], meltRate * heat * dt);
                     if (dh > 0)
                     {
                         SnowHeight[i] -= dh;
@@ -1283,7 +1385,7 @@ namespace SnowEffect
                     double heat = lv.Heat[i];
                     if (heat > 0.001)
                     {
-                        double dh = Math.Min(lv.Heights[i], MeltRate * heat * dt);
+                        double dh = Math.Min(lv.Heights[i], meltRate * heat * dt);
                         if (dh > 0)
                         {
                             lv.Heights[i] -= dh;
@@ -1385,11 +1487,15 @@ namespace SnowEffect
             if (center < 0) center = 0;
             if (center >= n) center = n - 1;
 
-            for (int j = -4; j <= 4; j++)
+            // The same rule as on a window edge: a big falling lump spreads wider, so a ridge
+            // that collapses onto the bottom of the screen raises a broad swell instead of a
+            // narrow tower.
+            int half = SnowLook.DepositHalfWidth(amount, 4, 24);
+            for (int j = -half; j <= half; j++)
             {
                 int idx = center + j;
                 if (idx < 0 || idx >= n) continue;
-                AddGroundMass(idx, amount * SnowLook.DepositKernel(j, 4));
+                AddGroundMass(idx, amount * SnowLook.DepositKernel(j, half));
             }
         }
 
@@ -1462,7 +1568,76 @@ namespace SnowEffect
                     lv.VisStep = new double[lv.Heights.Length];
                 }
                 Follow(lv.Heights, lv.Vis, lv.VisStep, k);
+                BuildDisplay(lv);
             }
+        }
+
+        /// <summary>
+        /// Builds the curve the user actually sees: the low passed thickness with the rounded
+        /// shoulders at both ends. The shoulders are display only - the physical ridge keeps its
+        /// wedge, because a convex tail would be flattened again by the angle of repose on the
+        /// next frame and the snow would keep leaking off the corner. Landing flakes and clumps
+        /// read this array too, so they stop on the surface instead of sinking into it.
+        /// </summary>
+        public static void BuildDisplay(LedgeView lv)
+        {
+            double[] h = lv.Vis;
+            int n = h == null ? 0 : h.Length;
+            if (lv.Display == null || lv.Display.Length != n)
+            {
+                lv.Display = n > 0 ? new double[n] : new double[0];
+            }
+            if (n == 0) return;
+
+            double taperL = lv.TaperLeft;
+            double taperR = lv.TaperRight;
+            int leftBuckets = (int)Math.Ceiling(taperL / SPACING);
+            int rightBuckets = (int)Math.Ceiling(taperR / SPACING);
+            for (int i = 0; i < n; i++)
+            {
+                double d = h[i];
+                if (taperL > 0 && i < leftBuckets)
+                {
+                    double dist = (n > 1) ? (i + 0.5) * SPACING : 0;
+                    d *= SnowLook.EndEnvelope(dist, taperL);
+                }
+                if (taperR > 0 && i >= n - rightBuckets)
+                {
+                    double dist = (n - 1 - i + 0.5) * SPACING;
+                    d *= SnowLook.EndEnvelope(dist, taperR);
+                }
+                if (d < 0) d = 0;
+                lv.Display[i] = d;
+            }
+        }
+
+        /// <summary>
+        /// Height of the visible snow surface on a window edge at <paramref name="x"/> (DIP above
+        /// the glass top). Interpolated between buckets, so the landing line follows the drawn
+        /// curve exactly instead of stepping per bucket.
+        /// </summary>
+        public static double LedgeSurfaceHeight(LedgeView lv, double x)
+        {
+            double[] h = (lv.Display != null && lv.Display.Length >= 2) ? lv.Display : lv.Vis;
+            if (h == null || h.Length < 2) return 0;
+            double u = (x - lv.Left) / SPACING;
+            int n = h.Length;
+            if (u <= 0) return h[0];
+            if (u >= n - 1) return h[n - 1];
+            int i = (int)u;
+            double t = u - i;
+            double a = h[i];
+            double b = h[i + 1];
+            return a + (b - a) * t;
+        }
+
+        /// <summary>Displayed height of the ground drift at a bucket (DIP).</summary>
+        public double GetVis(int index)
+        {
+            if (GroundVis == null || GroundVis.Length == 0) return GetHeight(index);
+            if (index < 0) index = 0;
+            if (index >= GroundVis.Length) index = GroundVis.Length - 1;
+            return GroundVis[index];
         }
 
         private static void Follow(double[] heights, double[] vis, double[] step, double k)
@@ -1505,7 +1680,7 @@ namespace SnowEffect
         /// Snow falls onto a window top edge: it sticks to the drift and a little powder
         /// bounces off.
         /// </summary>
-        private void LandOnLedge(Flake f, LedgeView lv)
+        private void LandOnLedge(Flake f, LedgeView lv, double surfaceY)
         {
             // The window edge collects the same snow as the ground, but it is the part the
             // user actually looks at, so it has to build up into a visible ridge within a few
@@ -1517,7 +1692,7 @@ namespace SnowEffect
             {
                 Particle part = new Particle();
                 part.X = f.X + (Rand() - 0.5) * 8;
-                part.Y = lv.Top - Rand() * 3;
+                part.Y = surfaceY - Rand() * 3;
                 part.VX = (Rand() - 0.5) * 0.6;
                 part.VY = -0.2 - Rand() * 0.4;
                 part.R = f.R * 0.35;

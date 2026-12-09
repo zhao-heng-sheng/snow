@@ -24,7 +24,6 @@ namespace SnowEffect
         private readonly object sync = new object();
         private TrayIcon tray;
         private SettingsWindow settingsWindow;
-        private ControlWindow controlWindow;
         private WindowTracker windowTracker;
         private string lastMonitorSignature = "";
         private int frames;
@@ -50,8 +49,9 @@ namespace SnowEffect
                 tray = new TrayIcon(OpenSettings, ExitApp);
                 if (!tray.Added)
                 {
-                    DebugLog.WriteAlways("notification area unavailable, showing control strip");
-                    controlWindow = new ControlWindow(systemDpi, OpenSettings, ExitApp);
+                    // The icon is retried on a timer inside the tray window; a logon race with
+                    // explorer must not spawn a second control surface on the desktop.
+                    DebugLog.WriteAlways("notification area not ready yet, retrying in the background");
                 }
             }
             lock (sync)
@@ -360,7 +360,7 @@ namespace SnowEffect
                 settingsWindow.Focus();
                 return;
             }
-            settingsWindow = new SettingsWindow(settings, systemDpi, ApplySettings, OnSettingsClosed);
+            settingsWindow = new SettingsWindow(settings, ApplySettings, OnSettingsClosed, ExitApp);
         }
 
         private void OnSettingsClosed()
@@ -371,11 +371,14 @@ namespace SnowEffect
         private void ApplySettings(SnowSettings s)
         {
             DebugLog.Write("applied size=" + s.Size + " quantity=" + s.Quantity + " speed=" + s.Speed +
-                " depth=" + s.Accumulation + " accumulationSpeed=" + s.AccumulationSpeed);
+                " depth=" + s.DepthPercent + " accumulationSpeed=" + s.AccumulationSpeed +
+                " meltSpeed=" + s.MeltSpeed + " meltRadius=" + s.MeltRadius);
             settings.Size = s.Size;
             settings.Quantity = s.Quantity;
             settings.Speed = s.Speed;
-            settings.Accumulation = s.Accumulation;
+            settings.DepthPercent = s.DepthPercent;
+            settings.MeltSpeed = s.MeltSpeed;
+            settings.MeltRadius = s.MeltRadius;
             settings.AccumulationSpeed = s.AccumulationSpeed;
             lock (sync)
             {
@@ -412,11 +415,7 @@ namespace SnowEffect
                 settingsWindow.Dispose();
                 settingsWindow = null;
             }
-            if (controlWindow != null)
-            {
-                controlWindow.Dispose();
-                controlWindow = null;
-            }
+
             if (tray != null)
             {
                 tray.Dispose();
@@ -436,9 +435,33 @@ namespace SnowEffect
 
     internal static class Program
     {
+        private const string InstanceName = "SnowEffect.SingleInstance.v25";
+
         [STAThread]
         private static void Main()
         {
+            // One effect per desktop: a second start only asks the running copy to show its
+            // settings window, so nobody ends up with two overlapping snow layers.
+            bool createdNew;
+            Mutex instanceMutex = new Mutex(true, InstanceName, out createdNew);
+            if (!createdNew)
+            {
+                bool signalled = false;
+                try
+                {
+                    signalled = TrayIcon.SignalExistingInstance();
+                }
+                catch (Exception)
+                {
+                }
+                DebugLog.WriteAlways("second instance, signalled existing=" + signalled);
+                if (signalled)
+                {
+                    instanceMutex.Dispose();
+                    return;
+                }
+            }
+
             Native.timeBeginPeriod(1);
             App app = new App();
             try
@@ -459,6 +482,7 @@ namespace SnowEffect
             {
                 app.Shutdown();
                 Native.timeEndPeriod(1);
+                instanceMutex.Dispose();
             }
         }
     }

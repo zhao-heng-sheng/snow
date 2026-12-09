@@ -169,9 +169,9 @@ namespace SnowEffect
             for (int i = 0; i < ledges.Count; i++)
             {
                 LedgeView view = ledges[i];
-                if (view == null || view.Vis == null || view.SpanCount == 0) continue;
+                if (view == null || view.Shown == null || view.SpanCount == 0) continue;
                 bool any = false;
-                for (int b = 0; b < view.Vis.Length; b++) { if (view.Vis[b] > 0.04) { any = true; break; } }
+                for (int b = 0; b < view.Shown.Length; b++) { if (view.Shown[b] > 0.04) { any = true; break; } }
                 if (!any) continue;
 
                 for (int s = 0; s < view.SpanCount; s++)
@@ -240,7 +240,7 @@ namespace SnowEffect
             for (int i = 0; i < ledges.Count; i++)
             {
                 LedgeView view = ledges[i];
-                if (view == null || view.Vis == null || view.Vis.Length < 2) continue;
+                if (view == null || view.Shown == null || view.Shown.Length < 2) continue;
 
                 for (int s = 0; s < view.SpanCount; s++)
                 {
@@ -251,10 +251,10 @@ namespace SnowEffect
                     int from = (int)Math.Floor((x0 - view.Left) / SnowEngine.SPACING);
                     int to = (int)Math.Ceiling((x1 - view.Left) / SnowEngine.SPACING);
                     if (from < 0) from = 0;
-                    if (to > view.Vis.Length - 1) to = view.Vis.Length - 1;
+                    if (to > view.Shown.Length - 1) to = view.Shown.Length - 1;
                     if (to <= from) continue;
 
-                    SnowProfile.BuildPolyline(view.Vis, from, to, view.Left, view.Top, x1, samplesX, samplesY);
+                    SnowProfile.BuildPolyline(view.Shown, from, to, view.Left, view.Top, x1, samplesX, samplesY);
                     if (samplesX.Count < 2) continue;
 
                     // Per-column surface y for this visible piece.
@@ -276,7 +276,7 @@ namespace SnowEffect
                     }
 
                     double maxH = 0;
-                    for (int b = from; b <= to; b++) { if (view.Vis[b] > maxH) maxH = view.Vis[b]; }
+                    for (int b = from; b <= to; b++) { if (view.Shown[b] > maxH) maxH = view.Shown[b]; }
                     double depth = Math.Max(maxH, 0.5 * engine.MaxDepth);
                     if (depth < 0.1) depth = 0.1;
                     int bottom = (int)Math.Round(view.Top + SnowLook.CapSkirt);
@@ -363,9 +363,9 @@ namespace SnowEffect
             for (int i = 0; i < ledges.Count && drawn < 48; i++)
             {
                 LedgeView view = ledges[i];
-                if (view == null || view.Vis == null) continue;
+                if (view == null || view.Shown == null) continue;
                 int key = view.Hwnd.ToInt32() ^ 0x5A5A;
-                drawn = DrawGlintsFor(buf, view.Vis, key, view.Left, view.Top, engine.Time, drawn);
+                drawn = DrawGlintsFor(buf, view.Shown, key, view.Left, view.Top, engine.Time, drawn);
             }
         }
 
@@ -422,7 +422,7 @@ namespace SnowEffect
             {
                 LedgeView view = ledges[i];
                 if (view == null) continue;
-                drawn = DrawWetFor(buf, view.Vis, view.Wet, view.Left, view.Top, drawn);
+                drawn = DrawWetFor(buf, view.Shown, view.Wet, view.Left, view.Top, drawn);
             }
         }
 

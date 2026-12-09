@@ -176,8 +176,15 @@ namespace SnowEffect
         /// <summary>Time constant of the display-height low pass (seconds).</summary>
         public const double VisTau = 0.09;
 
-        /// <summary>Difference at which the display height snaps to the physical height (DIP).</summary>
-        public const double VisSnap = 10.0;
+        /// <summary>
+        /// Difference at which the display height snaps to the physical height (DIP).
+        ///
+        /// Only a real discontinuity (a window that was resized or replaced) should ever be
+        /// this large: a whole ridge collapsing onto the ground rises in small steps now, so a
+        /// smooth low pass can follow it. Snapping too early is what made a landing pile appear
+        /// in one frame instead of swelling into place.
+        /// </summary>
+        public const double VisSnap = 24.0;
 
         /// <summary>
         /// Largest per-frame rise of the displayed height (DIP). Deposits are allowed to look
@@ -320,8 +327,20 @@ namespace SnowEffect
 
         // ---- deposition kernels ----
 
-        private static readonly double ledgeKernelSum = KernelSum(2);
-        private static readonly double groundKernelSum = KernelSum(4);
+        /// <summary>Largest kernel half width the deposit helpers can ask for (buckets).</summary>
+        public const int MaxDepositHalfWidth = 32;
+
+        private static readonly double[] kernelSums = BuildKernelSums();
+
+        private static double[] BuildKernelSums()
+        {
+            double[] sums = new double[MaxDepositHalfWidth + 1];
+            for (int half = 0; half <= MaxDepositHalfWidth; half++)
+            {
+                sums[half] = KernelSum(half);
+            }
+            return sums;
+        }
 
         private static double KernelSum(int halfWidth)
         {
@@ -336,6 +355,24 @@ namespace SnowEffect
         }
 
         /// <summary>
+        /// How wide a deposit should spread for a given amount of snow (bucket-height units).
+        ///
+        /// A single flake lands on the narrow kernel (a few buckets). A clump that has collected
+        /// the snow of a whole window edge carries ten or a hundred times as much: spreading it
+        /// over the same few buckets would raise a spike, which is exactly the "the bottom snow
+        /// jumped up although almost nothing seemed to fall" report. Wider clumps therefore get a
+        /// proportionally wider footprint.
+        /// </summary>
+        public static int DepositHalfWidth(double amount, int baseHalfWidth, int maxHalfWidth)
+        {
+            int extra = (int)(amount / 10.0);
+            int half = baseHalfWidth + extra;
+            if (half > maxHalfWidth) half = maxHalfWidth;
+            if (half > MaxDepositHalfWidth) half = MaxDepositHalfWidth;
+            return half;
+        }
+
+        /// <summary>
         /// Normalised deposition weight for bucket offset <paramref name="j"/>: a soft bump that
         /// spreads one landing over several buckets instead of making a one-bucket step.
         /// Ledge: halfWidth 2 (denominator 3); ground: halfWidth 4 (denominator 5).
@@ -343,10 +380,35 @@ namespace SnowEffect
         public static double DepositKernel(int j, int halfWidth)
         {
             if (j < -halfWidth || j > halfWidth) return 0;
+            if (halfWidth > MaxDepositHalfWidth) halfWidth = MaxDepositHalfWidth;
             double u = j / (double)(halfWidth + 1);
             double w = 1 - u * u;
-            double sum = halfWidth == 2 ? ledgeKernelSum : groundKernelSum;
-            return (w * w) / sum;
+            return (w * w) / kernelSums[halfWidth];
+        }
+
+        // ---- rounded ridge ends ----
+
+        /// <summary>
+        /// Width (DIP) over which a window ridge is rounded off towards the window corner. The
+        /// physical height map keeps its angle of repose, but the picture fades the last few
+        /// buckets out with <see cref="EndEnvelope"/>: a ridge that ends on a hard wedge reads as
+        /// a folded paper triangle, a shoulder that leaves the corner horizontally reads as snow.
+        /// </summary>
+        public const double CornerTaper = 28.0;
+
+        /// <summary>
+        /// Smooth 0..1 envelope for the end of a ridge: 0 at the window corner, 1 once
+        /// <paramref name="taper"/> DIP away from it. A squared smoothstep has a zero slope at
+        /// both ends, so the surface leaves the corner horizontally and joins the drift without
+        /// a visible crease. A non-positive taper disables the shaping (returns 1).
+        /// </summary>
+        public static double EndEnvelope(double distance, double taper)
+        {
+            if (taper <= 0.01) return 1.0;
+            double u = distance / taper;
+            if (u <= 0.0) return 0.0;
+            if (u >= 1.0) return 1.0;
+            return u * u * (3.0 - 2.0 * u);
         }
 
         /// <summary>Heat kernel of the melting cursor: (1 - u^2)^2 on |u| &lt;= 1.</summary>

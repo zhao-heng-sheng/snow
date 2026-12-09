@@ -14,6 +14,9 @@ namespace SnowEffect
         private const uint CmdSettings = 1001;
         private const uint CmdExit = 1002;
         private const uint CallbackMessage = Native.WM_APP + 1;
+        private const uint OpenSettingsMessage = Native.WM_APP + 2;
+        private static readonly IntPtr RetryTimerId = new IntPtr(2);
+        private int retries;
 
         private readonly Action onSettings;
         private readonly Action onExit;
@@ -117,6 +120,22 @@ namespace SnowEffect
                 }
                 return IntPtr.Zero;
             }
+            if (msg == OpenSettingsMessage)
+            {
+                TrayIcon self = FromHandle(hWnd);
+                if (self != null) self.InvokeSettings();
+                return IntPtr.Zero;
+            }
+            if (msg == Native.WM_TIMER && wParam == RetryTimerId)
+            {
+                TrayIcon self = FromHandle(hWnd);
+                if (self != null)
+                {
+                    self.AddIcon();
+                    if (!self.added) Native.SetTimer(hWnd, RetryTimerId, 2000, IntPtr.Zero);
+                }
+                return IntPtr.Zero;
+            }
             if (taskbarCreatedMessage != 0 && msg == taskbarCreatedMessage)
             {
                 TrayIcon self = FromHandle(hWnd);
@@ -166,6 +185,18 @@ namespace SnowEffect
         private void InvokeSettings()
         {
             if (onSettings != null) onSettings();
+        }
+
+        /// <summary>
+        /// Tells an already running instance to show its settings window. Used by the second
+        /// process of a double start, so the effect never runs twice.
+        /// </summary>
+        public static bool SignalExistingInstance()
+        {
+            IntPtr h = Native.FindWindow("SnowEffectTrayWindow", null);
+            if (h == IntPtr.Zero) return false;
+            Native.PostMessage(h, OpenSettingsMessage, IntPtr.Zero, IntPtr.Zero);
+            return true;
         }
 
         public void Dispose()

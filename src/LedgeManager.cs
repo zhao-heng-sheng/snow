@@ -100,12 +100,21 @@ namespace SnowEffect
                 double right = (Math.Min(r, bounds.Right) - bounds.X) / scale;
                 double top = (t - bounds.Y) / scale;
 
+                // Rounded shoulders only where the real corner of the window is on screen: an
+                // edge that runs off the screen keeps its full height, otherwise the snow would
+                // visibly thin out at the border where it actually continues.
+                double taper = SnowLook.CornerTaper;
+                double taperLeft = (l > bounds.Left + 1) ? taper : 0.0;
+                double taperRight = (r < bounds.Right - 1) ? taper : 0.0;
+
                 if (!state.Known)
                 {
                     state.Known = true;
                     state.View.Left = left;
                     state.View.Right = right;
                     state.View.Top = top;
+                    state.View.TaperLeft = taperLeft;
+                    state.View.TaperRight = taperRight;
                     SnowEngine.EnsureBuckets(state.View, BucketCount(left, right));
                     state.View.Vis = (double[])state.View.Heights.Clone();
                     UpdateSpans(state.View, edge);
@@ -131,6 +140,8 @@ namespace SnowEffect
                 double dx = resized ? 0.0 : left - oldLeft;
                 double dy = top - oldTop;
                 state.View.Top = top;
+                state.View.TaperLeft = taperLeft;
+                state.View.TaperRight = taperRight;
 
                 engine.LedgeSlide(state.View, dx, dy, SnowLook.FrameDt);
 

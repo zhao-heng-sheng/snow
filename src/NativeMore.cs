@@ -186,5 +186,34 @@ namespace SnowEffect
 
         public static readonly IntPtr IDC_ARROW = new IntPtr(32512);
         public static readonly IntPtr IDC_HAND = new IntPtr(32649);
+
+        // ------------------------------------------------------------------
+        // v2.5 additions: per-monitor settings window sizing, the tray retry
+        // timer and the single-instance handoff between processes.
+        // ------------------------------------------------------------------
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
+        [DllImport("user32.dll")]
+        public static extern bool AdjustWindowRectExForDpi(ref RECT lpRect, int dwStyle, bool bMenu, int dwExStyle, uint dpi);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr SetTimer(IntPtr hWnd, IntPtr nIDEvent, uint uElapse, IntPtr lpTimerFunc);
+
+        [DllImport("user32.dll")]
+        public static extern bool KillTimer(IntPtr hWnd, IntPtr uIDEvent);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "FindWindowW")]
+        public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
+        public const uint SWP_NOZORDER = 0x0004;
+        public const int HWND_NOTOPMOST = -2;
+        public const int SW_SHOW = 5;
+        public const int WM_TIMER = 0x0113;
+        public const int WM_CAPTURECHANGED = 0x0215;
+
+        /// <summary>MDT_EFFECTIVE_DPI for GetDpiForMonitor.</summary>
+        public const int MDT_EFFECTIVE_DPI = 0;
     }
 }
