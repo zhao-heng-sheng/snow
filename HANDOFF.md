@@ -1,0 +1,143 @@
+# 交接文档：下雪特效（GPU 原生重写）
+
+> 面向接管本任务的其他 AI。读完本文应能独立继续开发、验证和发布。
+> 最后更新：2026-12-09，对应 `feature/window-snow` 提交 `c604260`。
+
+## 0. 一句话现状
+
+原 Electron 下雪特效已重写为**原生单进程 GPU 程序**（.NET Framework + D3D11/Direct2D/DirectComposition），
+内存 70 MB、CPU 约 20–30% 单核（原版 402 MB / 117%）。鼠标穿透、设置窗口、托盘/控制条、多屏都已验证；
+**「窗口当作有体积的物体 + 窗沿积雪 + 移动抖落」已实现并修好空转 bug，但可视化手感尚未最终验收**。
+
+## 1. 仓库与分支
+
+- 仓库：`https://github.com/zhao-heng-sheng/snow`
+- `master` = `a91c10e`（稳定 GPU 版，**不含**窗口积雪）
+- `feature/window-snow` = `c604260`（= master + 4 个提交：窗口积雪实验、最大化窗口排除、窗沿高度数组修复、清理）
+- 两分支均已推送，`feature` 是 `master` 的直接后代（可 `git merge --ff-only`）
+- 当前工作副本最后一次构建是 feature 版本；合并前请重新确认分支
+
+## 2. 目录与文件职责
+
+```
+build.ps1             一键构建：系统自带 csc.exe 编译 src/*.cs，复制 lib/*.dll 到 dist/
+app.manifest          PerMonitorV2 DPI + asInvoker
+snow.ico / snow.png   图标（exe/托盘）
+lib/*.dll             SharpDX 4.2.0（6 个托管 DLL，运行必须与 exe 同目录）
+src/Native.cs         Win32 P/Invoke（窗口、分层窗口、显示器、DIB）
+src/NativeMore.cs     Win32 P/Invoke（消息循环、托盘、菜单、设置窗口、GDI 绘制辅助）
+src/IOverlay.cs       叠层接口 IOverlay + 共享窗口类（WM_NCHITTEST=HTTRANSPARENT）
+src/GpuContext.cs     D3D11 设备 / DXGI 工厂 / DComp 设备 / D2D 设备上下文 / 白色画刷
+src/GpuOverlayWindow.cs  GPU 叠层：合成交换链、DIP 渲染、雪花/地面积雪/窗沿雪棱绘制
+src/WindowTracker.cs  可见窗口枚举、窗沿跟踪、移动/关闭检测、最大化与贴顶窗口排除
+src/SnowEngine.cs     雪花/风力/落地粒子/地面积雪（原 index.html 逐行移植）+ 窗沿碰撞与抖落
+src/SnowRenderer.cs   软件光栅化（仅软件回退路径使用）
+src/OverlayWindow.cs  软件回退：WS_EX_LAYERED + UpdateLayeredWindow
+src/DibPool.cs        软件回退的共享 DIB 池
+src/SettingsWindow.cs 原生设置窗口（Win32 + GDI+ 自绘，深色渐变/滑杆/按钮）
+src/NativeTrayIcon.cs 原生托盘图标（Shell_NotifyIcon）+ 右键菜单
+src/ControlWindow.cs  通知区域不可用时右下角浮动「设置/退出」控制条
+src/Program.cs        应用主流程：托盘、叠层、60fps 渲染线程、显示器热插拔检测
+src/DebugLog.cs       snow-effect.log（SNOW_DEBUG=1 才写详细日志；错误始终写）
+```
+
+## 3. 渲染与窗口机制（关键设计）
+
+1. 每块显示器一个透明叠层窗口：
+   `WS_POPUP | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`
+   - **`WS_EX_LAYERED` 是鼠标穿透的关键**：分层窗口按像素 alpha 命中测试，完全透明区域点击下传；
+     `HTTRANSPARENT` 只在同线程窗口间生效，**跨进程无效**（曾因此把整个桌面点不动）。
+   - 运行时可用 `GetWindowLong(GWL_EXSTYLE)` 检查，正常应为 `0x082800A8`。
+2. GPU 管线：共享一个 D3D11 设备 → 每屏一个 DXGI **composition swapchain**（尺寸 = DIP 分辨率，
+   预乘 alpha）→ Direct2D 目标位图绘制 → `Present(0)`；
+   合成视觉矩阵按 `dpi/96` 缩放，把 DIP 内容放大到物理像素（与 Chromium 合成 CSS 画布一致）。
+3. 每帧流程（渲染线程，60Hz）：`窗口跟踪刷新(每8帧) → 逐屏 Update(鼠标→物理转DIP→OnMouse→模拟) →
+   清空 → 画雪花(光晕+核心) → 画地面积雪(贝塞尔路径) → 画各窗口雪棱 → EndDraw → Present`。
+4. 无 WinForms：托盘/设置/控制条全部原生实现，避免 WinForms 常驻内存。
+5. 回退：GPU 初始化失败或 `SNOW_RENDERER=cpu` → 软件分层窗口路径。
+
+## 4. 构建与运行
+
+```powershell
+# 在仓库根目录（无需 VS / .NET SDK，使用系统自带 csc.exe）
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+# 产物：dist\下雪特效.exe + dist\SharpDX*.dll（6 个）
+```
+
+运行：双击 `dist\下雪特效.exe`。若当前会话不允许创建通知区域图标，会在右下角显示
+「❄ 下雪特效 设置 退出」控制条；点「退出」结束。
+
+调试环境变量：
+- `SNOW_DEBUG=1`：详细日志写 exe 同目录 `snow-effect.log`（含每屏参数、帧耗时、窗口跟踪、caps 统计）
+- `SNOW_RENDERER=cpu`：强制软件渲染
+- `SNOW_TEST_SMALL=1`：只建一个 400×300 测试叠层（放在 (100,100)），不建托盘/控制条 —— **验证首选，几乎不打扰用户**
+- `SNOW_TEST_RECT=1`：绘制整屏半透明白块（验证叠层是否在渲染，仅调试用）
+
+## 5. 已完成并已验证
+
+- 三屏 GPU 渲染（主屏 3072×1920@200%、两侧 1920×1080@100%）正常；
+- 鼠标穿透正常（用户确认可操作电脑），设置窗口可开关/应用，托盘在受限会话用控制条兜底；
+- 内存：私有提交 ~70 MB 且长时间稳定（曾因每帧新建路径几何体缓慢涨到 84 MB，已用几何体缓存 + 每 10 秒 GC 修好）；
+- CPU：约 20–30% 单核（帧耗时 1.2–5 ms）；
+- 雪花/地面积雪渲染与原始 `index.html` 逻辑一致（物理参数逐行移植）；
+- 窗沿积雪逻辑已生效：`SNOW_DEBUG` 日志出现 `caps ledges=N withSnow>0 maxCap≈9.00`；
+- 最大化窗口、顶边贴屏幕顶部的窗口已排除（不积雪、不碰撞、不抖落）。
+
+## 6. 待办（按优先级）
+
+1. **验收窗口积雪/抖落**（最重要）：
+   - 切到 `feature/window-snow` 构建运行；
+   - 拖一个普通窗口观察：顶边应逐渐堆起白色雪棱（高度上限 9 DIP）；拖动/缩放/关闭该窗口时雪应散落成粒子；
+   - 若视觉不满意，调参位置：`SnowEngine.LandOnLedge`（增长系数 `*1.6`、上限 `9.0`）、`SnowEngine.ShedLedge`（粒子数量/速度）、
+     `GpuOverlayWindow.BuildCap`（雪棱底边偏移 `top + 6`）。
+   - **注意**：当前桌面窗口背景多为浅色，白色雪棱在浅色标题栏上不易看清，验收时把窗口拖到深色壁纸/深色应用上。
+2. **合并到 master**：验收通过后 `git checkout master && git merge --ff-only feature/window-snow`，
+   重新 `build.ps1`，推送；并把 `README.md` 补上「窗口积雪」功能说明。
+3. **CPU 继续优化**（可选）：
+   - 非活动屏幕降帧（鼠标不在的屏 30fps）；
+   - 三屏合并为一次提交/减少 `Present` 次数；
+   - 雪花批量绘制（当前每片一次 FillEllipse×2，光晕+核心）。
+4. 可选：安装包/开机自启脚本（当前只有便携 exe）。
+
+## 7. 已知坑与证据（务必看）
+
+| 现象 | 根因 | 处理 |
+| --- | --- | --- |
+| 整个桌面鼠标点击失效 | 只靠 `HTTRANSPARENT`，跨进程不生效 | 叠层必须带 `WS_EX_LAYERED`（现已是） |
+| 设置窗口/其他窗口点不动 | 同上 | 同上 |
+| 积雪雪面是一条直线、鼠标清雪“无效” | 积雪填充起点用了雪面最高点，把起伏和缺口都盖住 | 改为从最低点开始填充（已修） |
+| 窗口积雪完全不生效 | `SnowLedge.Heights` 从未分配（`Reset` 没被调用） | 叠层同步窗沿时 `EnsureBuckets` 分配（已修） |
+| 内存 2 分钟从 70 涨到 84 MB | 每帧新建 D2D 路径几何体 | 几何体缓存 + 阈值 0.15 DIP 重建 + 每 10 秒 GC（已修） |
+| 雪花/雪棱“看不见” | 白色 0.9 叠加在浅色窗口上 | 不是 bug；验证请用深色背景 |
+| 托盘图标没有 | 受限会话里 `Shell_NotifyIcon` 返回 False（Access Denied） | 自动显示右下角控制条（预期行为） |
+| `git push` 连接被重置 | 本机直连 GitHub 不通 | 用本机 Clash 代理：先探测 `127.0.0.1` 上的 mixed-port（本次为 27827/27828），`git -c http.proxy=http://127.0.0.1:<port> push`；或用 GitHub API |
+
+## 8. 验收清单（每轮改动后跑一遍）
+
+1. `build.ps1` 无错误无警告；
+2. 启动日志（`SNOW_DEBUG=1`）每块屏都有 `gpu overlay ... exstyle=0x082800A8`；
+3. 私有内存 ~70 MB 且 2 分钟内不持续增长；CPU 单核 20–30%；
+4. 鼠标点击其他窗口正常（穿透），设置窗口可开、可应用；
+5. 深色背景上可见雪花与光晕；
+6. `SNOW_DEBUG` 日志中 `caps ledges` 行：普通窗口 `withSnow>0`，最大化窗口不计入；
+7. 拖动普通窗口后雪散落、随后在新位置继续堆积。
+
+## 9. 对用户环境的约束（第一原则）
+
+- **尽量不干扰用户日常使用**：不要在其桌面启动全屏/置顶测试程序，除非用户明确同意；
+- 优先用 `SNOW_TEST_SMALL=1` 小窗验证；需要全屏验证时先征求同意并立即关闭；
+- 任何会拦截鼠标的改动都视为严重回归（历史上曾导致用户无法操作电脑）；
+- 不要动用户的窗口/文件；测试进程结束后清理干净（`Get-Process` 检查无残留）。
+
+## 10. 给接管 AI 的建议开场（可直接复制）
+
+```
+项目：https://github.com/zhao-heng-sheng/snow（Windows 下雪特效，已从 Electron 重写为原生 GPU 版）
+当前工作分支：feature/window-snow（= master + 窗口体积碰撞/窗沿积雪/移动抖落）
+先读仓库根目录 HANDOFF.md，然后：
+1) git checkout feature/window-snow && powershell -ExecutionPolicy Bypass -File .\build.ps1
+2) 用 SNOW_DEBUG=1 跑 dist\下雪特效.exe，检查日志与内存/CPU（目标：内存<150MB、CPU<30%单核）
+3) 验收窗口积雪与抖落；注意鼠标穿透必须保留 WS_EX_LAYERED
+4) 验收通过后合并到 master，并补 README
+约束：不要打扰用户桌面，全屏测试先征得同意；验证优先用 SNOW_TEST_SMALL=1 小窗。
+```
