@@ -228,6 +228,17 @@ namespace SnowEffect
         /// <summary>Largest mass a relaxation pass may move between two buckets per frame (DIP).</summary>
         private const double RelaxStepMax = 0.2;
 
+        /// <summary>
+        /// How much mass the corner clip may hand to the bank per relaxation pass (DIP). A ridge
+        /// that has reached its depth cap keeps pushing snow sideways every frame; when the clip
+        /// takes the whole surplus the corners become a permanent waterfall at two fixed points
+        /// (and the ridge shovels itself down), so the outlet is the part that is rate-limited.
+        /// </summary>
+        private const double CornerFeedMax = 0.03;
+
+        /// <summary>Banked corner snow (DIP) that is released as one visible clump.</summary>
+        private const double CornerBankRelease = 5.0;
+
         /// <summary>Largest height step the ground drift tolerates between two buckets (DIP).</summary>
         public const double GroundSlope = 1.1;
 
@@ -729,27 +740,51 @@ namespace SnowEffect
             double cornerLimit = slope;
             if (h[0] > cornerLimit)
             {
-                ledge.CornerPendingL += h[0] - cornerLimit;
-                h[0] = cornerLimit;
+                // The outlet, not the slope, is what has to be slow: the corner only hands over
+                // CornerFeedMax of mass per pass, so a full ridge keeps its profile instead of
+                // shovelling the whole surplus off both ends every frame.
+                double take = Math.Min(h[0] - cornerLimit, CornerFeedMax);
+                h[0] -= take;
+                ledge.CornerPendingL += take;
             }
             if (h[n - 1] > cornerLimit)
             {
-                ledge.CornerPendingR += h[n - 1] - cornerLimit;
-                h[n - 1] = cornerLimit;
+                double take = Math.Min(h[n - 1] - cornerLimit, CornerFeedMax);
+                h[n - 1] -= take;
+                ledge.CornerPendingR += take;
             }
-            if (ledge.CornerPendingL > 3.0)
+            // A full ridge has to get rid of whatever the snowfall keeps adding, so the mass is
+            // fixed by the intake; what the eye reacts to is the shape of the outlet. Dribbling
+            // it off one fixed point per corner reads as a faucet, so the surplus leaves from a
+            // stretch of air just outside each end, in small staggered lumps. Releasing it inside
+            // the footprint would pile the ground under the window instead of beside it.
+            double zone = (ledge.Right - ledge.Left) * 0.12;
+            if (zone > 90.0) zone = 90.0;
+            if (ledge.CornerPendingL > CornerBankRelease)
             {
                 double mass = ledge.CornerPendingL;
                 ledge.CornerPendingL = 0;
                 RelCorner += mass;
-                ReleaseClumpSide(ledge, ledge.Left - 1.5, ledge.Top + 1.0, mass, -60.0, 10.0);
+                ReleaseClumpSide(ledge,
+                    ledge.Left - 2.0 - Rand() * zone,
+                    ledge.Top + Rand() * 3.0,
+                    mass,
+                    -(4.0 + Rand() * 14.0),
+                    6.0 + Rand() * 5.0,
+                    Rand() * 0.08);
             }
-            if (ledge.CornerPendingR > 3.0)
+            if (ledge.CornerPendingR > CornerBankRelease)
             {
                 double mass = ledge.CornerPendingR;
                 ledge.CornerPendingR = 0;
                 RelCorner += mass;
-                ReleaseClumpSide(ledge, ledge.Right + 1.5, ledge.Top + 1.0, mass, 60.0, 10.0);
+                ReleaseClumpSide(ledge,
+                    ledge.Right + 2.0 + Rand() * zone,
+                    ledge.Top + Rand() * 3.0,
+                    mass,
+                    4.0 + Rand() * 14.0,
+                    6.0 + Rand() * 5.0,
+                    Rand() * 0.08);
             }
 
             for (int i = 0; i < n; i++)
@@ -762,7 +797,7 @@ namespace SnowEffect
                     if (lost > 0.5)
                     {
                         h[i] = MaxDepth;
-                        RelCap += lost; ReleaseClump(ledge, ledge.Left + (i + 0.5) * SPACING, ledge.Top, lost, ledge.VX * 0.3, 10.0);
+                        RelCap += lost; ReleaseClump(ledge, ledge.Left + (i + 0.5 + (Rand() - 0.5) * 0.8) * SPACING, ledge.Top + Rand() * 2.0, lost, ledge.VX * 0.3 + (Rand() - 0.5) * 10.0, 3.0 + Rand() * 4.0);
                     }
                 }
                 if (h[i] < 0) h[i] = 0;
@@ -1014,6 +1049,15 @@ namespace SnowEffect
         /// <summary>Releases a lump that slid over an edge; it can never land on its source window.</summary>
         public void ReleaseClumpSide(LedgeView ledge, double x, double y, double mass, double vx, double vy)
         {
+            ReleaseClumpSide(ledge, x, y, mass, vx, vy, 0.0);
+        }
+
+        /// <summary>
+        /// Same, with a stagger: <paramref name="hold"/> seconds before the lump starts to fall,
+        /// so several releases do not drop in lockstep.
+        /// </summary>
+        public void ReleaseClumpSide(LedgeView ledge, double x, double y, double mass, double vx, double vy, double hold)
+        {
             if (mass <= 0.001) return;
             if (ledge != null)
             {
@@ -1021,7 +1065,7 @@ namespace SnowEffect
                 if (x < middle) ShedReleasedLeft += mass;
                 else ShedReleasedRight += mass;
             }
-            Clump clump = SpawnClump(x, y, mass, vx, vy, ledge == null ? IntPtr.Zero : ledge.Hwnd, 0.0);
+            Clump clump = SpawnClump(x, y, mass, vx, vy, ledge == null ? IntPtr.Zero : ledge.Hwnd, hold);
             clump.ExitSide = true;
         }
 
