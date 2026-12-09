@@ -161,4 +161,220 @@ namespace SnowEffect
             ys.Add(baseY - heights[to]);
         }
     }
+
+    /// <summary>
+    /// Everything both painters and the physics have to agree on: the snow palette, the body
+    /// gradient stops, the software renderer's depth table and the small kernels (deposit,
+    /// melt, hash). Keeping these in one shared class is what stops the GPU picture and the
+    /// CPU fallback from drifting apart.
+    /// </summary>
+    public static class SnowLook
+    {
+        // ---- geometry / timing budgets (see the v2.4 design document) ----
+        public const double FrameDt = 1.0 / 60.0;
+
+        /// <summary>Time constant of the display-height low pass (seconds).</summary>
+        public const double VisTau = 0.09;
+
+        /// <summary>Difference at which the display height snaps to the physical height (DIP).</summary>
+        public const double VisSnap = 10.0;
+
+        /// <summary>
+        /// Largest per-frame rise of the displayed height (DIP). Deposits are allowed to look
+        /// continuous even when a whole clump lands in one frame.
+        /// </summary>
+        public const double VisRiseStep = 0.25;
+
+        /// <summary>Largest per-frame drop of the displayed height (DIP); melting stays responsive.</summary>
+        public const double VisFallStep = 1.2;
+
+        /// <summary>Largest change of the per-frame rise (DIP/frame^2): keeps clump deposits smooth.</summary>
+        public const double VisRiseAccel = 0.05;
+
+        /// <summary>Largest change of the per-frame drop (DIP/frame^2).</summary>
+        public const double VisFallAccel = 0.5;
+
+        public const int ChunkBuckets = 64;
+        public const double ChunkEpsilon = 0.12;
+        public const int MaxChunksPerFrame = 4;
+
+        /// <summary>Snow drawn below a window border so no gap shows through (DIP).</summary>
+        public const double CapSkirt = 1.5;
+
+        /// <summary>Height of the contact shadow below a ledge (DIP).</summary>
+        public const double ShadowDepth = 5.0;
+
+        // ---- palette (straight float RGB) ----
+        public const float HiR = 1.00f, HiG = 1.00f, HiB = 1.00f;
+        public const float BodyR = 0.92f, BodyG = 0.95f, BodyB = 1.00f;
+        public const float MidR = 0.80f, MidG = 0.88f, MidB = 0.98f;
+        public const float DeepR = 0.62f, DeepG = 0.74f, DeepB = 0.92f;
+        public const float ShadowR = 0.05f, ShadowG = 0.08f, ShadowB = 0.14f;
+        public const float WetR = 0.45f, WetG = 0.62f, WetB = 0.84f;
+        public const float DropR = 0.62f, DropG = 0.80f, DropB = 0.96f;
+
+        /// <summary>One gradient stop of the snow body gradient (straight alpha).</summary>
+        public struct GradientStopData
+        {
+            public float Position;
+            public float R, G, B, A;
+
+            public GradientStopData(float position, float r, float g, float b, float a)
+            {
+                Position = position;
+                R = r;
+                G = g;
+                B = b;
+                A = a;
+            }
+        }
+
+        private static readonly GradientStopData[] bodyStops = new GradientStopData[]
+        {
+            new GradientStopData(0.00f, DeepR, DeepG, DeepB, 0.46f),
+            new GradientStopData(0.25f, MidR, MidG, MidB, 0.72f),
+            new GradientStopData(0.60f, BodyR, BodyG, BodyB, 0.88f),
+            new GradientStopData(1.00f, HiR, HiG, HiB, 0.95f)
+        };
+
+        private static readonly GradientStopData[] shadowStops = new GradientStopData[]
+        {
+            new GradientStopData(0.00f, ShadowR, ShadowG, ShadowB, 0.26f),
+            new GradientStopData(1.00f, ShadowR, ShadowG, ShadowB, 0.00f)
+        };
+
+        public static GradientStopData[] BodyStops { get { return bodyStops; } }
+        public static GradientStopData[] ShadowStops { get { return shadowStops; } }
+
+        // ---- software-renderer depth table ----
+        private const int LutCount = 64;
+        private static readonly int[] bodyLut = BuildBodyLut();
+
+        private static int[] BuildBodyLut()
+        {
+            int[] lut = new int[LutCount + 1];
+            for (int i = 0; i <= LutCount; i++)
+            {
+                double t = i / (double)LutCount;
+                float r, g, b, a;
+                SampleBody(t, out r, out g, out b, out a);
+                lut[i] = PackPremultiplied(r, g, b, a);
+            }
+            return lut;
+        }
+
+        /// <summary>Interpolates the body gradient at <paramref name="t"/> in [0,1].</summary>
+        public static void SampleBody(double t, out float r, out float g, out float b, out float a)
+        {
+            if (t <= 0.0) { r = DeepR; g = DeepG; b = DeepB; a = 0.46f; return; }
+            if (t >= 1.0) { r = HiR; g = HiG; b = HiB; a = 0.95f; return; }
+
+            for (int i = 1; i < bodyStops.Length; i++)
+            {
+                if (t > bodyStops[i].Position) continue;
+                GradientStopData s0 = bodyStops[i - 1];
+                GradientStopData s1 = bodyStops[i];
+                double span = s1.Position - s0.Position;
+                double f = span <= 0 ? 0 : (t - s0.Position) / span;
+                r = (float)(s0.R + (s1.R - s0.R) * f);
+                g = (float)(s0.G + (s1.G - s0.G) * f);
+                b = (float)(s0.B + (s1.B - s0.B) * f);
+                a = (float)(s0.A + (s1.A - s0.A) * f);
+                return;
+            }
+            r = HiR; g = HiG; b = HiB; a = 0.95f;
+        }
+
+        /// <summary>Premultiplied BGRA pixel (memory order B,G,R,A) for a straight-alpha colour.</summary>
+        public static int PackPremultiplied(float r, float g, float b, double a)
+        {
+            int ai = (int)(a * 255.0 + 0.5);
+            if (ai < 0) ai = 0;
+            if (ai > 255) ai = 255;
+            int ri = (int)(r * 255.0 * ai / 255.0 + 0.5);
+            int gi = (int)(g * 255.0 * ai / 255.0 + 0.5);
+            int bi = (int)(b * 255.0 * ai / 255.0 + 0.5);
+            if (ri > 255) ri = 255;
+            if (gi > 255) gi = 255;
+            if (bi > 255) bi = 255;
+            return (ai << 24) | (ri << 16) | (gi << 8) | bi;
+        }
+
+        /// <summary>Premultiplied pixel of the body gradient at a depth fraction in [0,1].</summary>
+        public static int BodyLut(double depthFrac)
+        {
+            int i = (int)(depthFrac * LutCount + 0.5);
+            return BodyLutIndex(i);
+        }
+
+        /// <summary>Premultiplied pixel of the body gradient at a pre-scaled LUT index.</summary>
+        public static int BodyLutIndex(int index)
+        {
+            if (index < 0) index = 0;
+            if (index > LutCount) index = LutCount;
+            return bodyLut[index];
+        }
+
+        /// <summary>Number of steps in the body depth table.</summary>
+        public const int BodyLutSteps = LutCount;
+
+        // ---- deposition kernels ----
+
+        private static readonly double ledgeKernelSum = KernelSum(2);
+        private static readonly double groundKernelSum = KernelSum(4);
+
+        private static double KernelSum(int halfWidth)
+        {
+            double sum = 0;
+            for (int j = -halfWidth; j <= halfWidth; j++)
+            {
+                double u = j / (double)(halfWidth + 1);
+                double w = 1 - u * u;
+                sum += w * w;
+            }
+            return sum;
+        }
+
+        /// <summary>
+        /// Normalised deposition weight for bucket offset <paramref name="j"/>: a soft bump that
+        /// spreads one landing over several buckets instead of making a one-bucket step.
+        /// Ledge: halfWidth 2 (denominator 3); ground: halfWidth 4 (denominator 5).
+        /// </summary>
+        public static double DepositKernel(int j, int halfWidth)
+        {
+            if (j < -halfWidth || j > halfWidth) return 0;
+            double u = j / (double)(halfWidth + 1);
+            double w = 1 - u * u;
+            double sum = halfWidth == 2 ? ledgeKernelSum : groundKernelSum;
+            return (w * w) / sum;
+        }
+
+        /// <summary>Heat kernel of the melting cursor: (1 - u^2)^2 on |u| &lt;= 1.</summary>
+        public static double MeltKernel(double u)
+        {
+            if (u <= -1.0 || u >= 1.0) return 0;
+            double w = 1 - u * u;
+            return w * w;
+        }
+
+        /// <summary>Deterministic 0..1 hash used for glint anchors and jitter.</summary>
+        public static double Hash01(int a, int b)
+        {
+            unchecked
+            {
+                uint h = (uint)a * 0x9E3779B1u + (uint)b * 0x85EBCA77u;
+                h ^= h >> 15;
+                h *= 0xC2B2AE3Du;
+                h ^= h >> 13;
+                return (h & 0xFFFFFFu) / 16777215.0;
+            }
+        }
+
+        public static double Clamp(double v, double min, double max)
+        {
+            if (v < min) return min;
+            if (v > max) return max;
+            return v;
+        }
+    }
 }

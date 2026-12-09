@@ -16,6 +16,11 @@ namespace SnowEffect
     /// visual scales it to physical pixels, which keeps the picture identical to the original
     /// Canvas output while the CPU only submits draw calls.
     ///
+    /// The snow body is not one flat colour any more: a baseline-anchored gradient makes thin
+    /// snow see-through and deep snow solid, a contact shadow separates a ridge from the window
+    /// it sits on, two rim strokes plus a refracted inner line catch the light, and deterministic
+    /// glints twinkle on the surface.
+    ///
     /// Every overlay owns the snow that sits on the window edges of its own monitor. Sharing
     /// one pile between monitors would mix up the bucket spacing of screens with a different
     /// DPI, so the state lives here, next to the renderer that draws it.
@@ -36,44 +41,33 @@ namespace SnowEffect
 
         private readonly WindowTracker tracker;
 
-        /// <summary>Cached geometry of one snow ridge, so it is not rebuilt every frame.</summary>
-        private sealed class CapCache
-        {
-            public D2D1.PathGeometry Geometry;
-            public double[] Heights;
-            public double Left, Right, Top;
-            public int SpanCount;
-            public double[] SpanLeft = new double[0];
-            public double[] SpanRight = new double[0];
-            public int BuiltAt;
-        }
-
         private readonly LedgeManager ledgeManager;
-        private readonly Dictionary<IntPtr, CapCache> caps = new Dictionary<IntPtr, CapCache>();
-        private readonly List<QuadSeg> segmentScratch = new List<QuadSeg>();
+        private readonly Dictionary<IntPtr, SnowSurfaceCache> capCaches = new Dictionary<IntPtr, SnowSurfaceCache>();
 
+        private readonly double[] groundSpanLeft = new double[1];
+        private readonly double[] groundSpanRight = new double[1];
+
+        private SnowSurfaceCache groundCache;
         private D2D1.Bitmap1 flakeSprite;
-        private D2D1.PathGeometry groundGeometry;
-        private double[] groundSnapshot;
-        private int groundBuiltAt;
+        private D2D1.Bitmap1 glintSprite;
+        private D2D1.Bitmap1 dropSprite;
+
+        private readonly bool noGlint = Environment.GetEnvironmentVariable("SNOW_NOGLINT") == "1";
+        private readonly bool noWet = Environment.GetEnvironmentVariable("SNOW_NOWET") == "1";
+        private readonly bool noRim = Environment.GetEnvironmentVariable("SNOW_NORIM") == "1";
 
         private int renderCount;
         private double simMs;
         private double renderMs;
-        private double groundRebuildMs;
-        private int groundRebuildCount;
+        private double surfaceCacheMs;
+        private int chunksRebuilt;
+        private double maxChunkAgeMs;
 
-        /// <summary>How much a bucket has to change before the ground is redrawn (DIP).</summary>
-        private const double GroundEpsilon = 0.35;
-
-        /// <summary>How much a bucket has to change before a snow ridge is redrawn (DIP).</summary>
-        private const double CapEpsilon = 0.2;
-
-        /// <summary>Smallest gap between two rebuilds of the same shape (ms).</summary>
-        private const int RebuildIntervalMs = 200;
-
-        /// <summary>Snow drawn below the window border, so no gap shows through (DIP).</summary>
-        private const double CapSkirt = 4.0;
+        /// <summary>Upper bound of the ground drift, same rule the physics uses (DIP).</summary>
+        private double GroundLimit
+        {
+            get { return Math.Min(dipHeight * 0.18, Engine.MaxDepth * 4.0); }
+        }
 
         public SnowEngine Engine;
 
@@ -112,9 +106,17 @@ namespace SnowEffect
             gpu.Commit();
 
             CreateFlakeSprite();
+            CreateGlintSprite();
+            CreateDropSprite();
 
             Engine = new SnowEngine(dipWidth, dipHeight, settings, seed);
             ledgeManager = new LedgeManager(tracker, Engine, physicalBounds, scale);
+
+            groundSpanLeft[0] = 0;
+            groundSpanRight[0] = dipWidth;
+            groundCache = new SnowSurfaceCache(gpu.D2dFactory);
+            groundCache.Skirt = 0;
+
             DebugLog.Write("gpu overlay hwnd=" + hwnd + " bounds=" + physicalBounds + " dpi=" + dpi +
                 " scale=" + scale + " target=" + dipWidth + "x" + dipHeight +
                 " exstyle=0x" + Native.GetWindowLong(hwnd, Native.GWL_EXSTYLE).ToString("X8"));
@@ -166,19 +168,32 @@ namespace SnowEffect
                 return;
             }
 
-            D2D1.SolidColorBrush brush = gpu.Brush;
-            brush.Opacity = 0.9f;
+            long c0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            maxChunkAgeMs = 0;
+            SnowChunkBudget budget = new SnowChunkBudget(SnowLook.MaxChunksPerFrame);
 
-            DrawFlakes(ctx);
+            DrawContactShadows(ctx);
+            DrawGround(ctx, budget);
+            DrawWindowCaps(ctx, budget);
+            if (!noWet) DrawWetFilm(ctx);
+            if (!noGlint) DrawGlints(ctx);
+            DrawFlakes(ctx, false);
+            DrawClumps(ctx);
             DrawParticles(ctx);
-            DrawGround(ctx, brush);
-            DrawWindowCaps(ctx, brush);
+            DrawFlakes(ctx, true);
+            ctx.Transform = new RawMatrix3x2(1f, 0f, 0f, 1f, 0f, 0f);
+
+            long c1 = System.Diagnostics.Stopwatch.GetTimestamp();
+            double hz = System.Diagnostics.Stopwatch.Frequency / 1000.0;
+            surfaceCacheMs = (c1 - c0) / hz;
+            chunksRebuilt = budget.Rebuilt;
 
             ctx.EndDraw();
             if (renderCount % 120 == 0)
             {
                 int withSnow = 0;
                 double maxCap = 0;
+                System.Text.StringBuilder summary = new System.Text.StringBuilder();
                 foreach (KeyValuePair<IntPtr, LedgeManager.LedgeState> pair in ledgeManager.Ledges)
                 {
                     double[] hh = pair.Value.View.Heights;
@@ -189,20 +204,280 @@ namespace SnowEffect
                         if (hh[b] > 0.1) { any = true; if (hh[b] > maxCap) maxCap = hh[b]; }
                     }
                     if (any) withSnow++;
+                    if (pair.Value.View.SpanCount > 0)
+                    {
+                        summary.Append(" [top=").Append(pair.Value.View.Top.ToString("F1"))
+                            .Append(" maxVis=").Append(MaxOf(pair.Value.View.Vis).ToString("F2"))
+                            .Append(" maxWet=").Append(MaxOf(pair.Value.View.Wet).ToString("F2"))
+                            .Append("]");
+                    }
                 }
                 DebugLog.Write("caps ledges=" + ledgeManager.Ledges.Count + " withSnow=" + withSnow +
                     " maxCap=" + maxCap.ToString("F2") +
+                    " groundVis=" + MaxOf(Engine.GroundVis).ToString("F2") +
+                    " wetMax=" + MaxOf(Engine.GroundWet).ToString("F2") +
+                    " clumps=" + Engine.Clumps.Count + " inflight=" + Engine.ShedInFlight.ToString("F1") + " released=" + Engine.ShedReleased.ToString("F1") + " landed=" + Engine.ShedLanded.ToString("F1") + " lost=" + Engine.ShedLost.ToString("F1") + " maxFallen=" + MaxFallen() + " corner=" + Engine.RelCorner.ToString("F1") + " cap=" + Engine.RelCap.ToString("F1") + " lag=" + Engine.RelLag.ToString("F1") +
                     " simMs=" + simMs.ToString("F2") + " renderMs=" + renderMs.ToString("F2") +
-                    " groundRebuild=" + groundRebuildCount + "/" + groundRebuildMs.ToString("F2") + "ms");            }
+                    " chunks=" + (groundCache == null ? 0 : groundCache.ChunkCount) +
+                    " rebuilt=" + chunksRebuilt + " maxChunkAgeMs=" + maxChunkAgeMs.ToString("F2") +
+                    " surfaceCacheMs=" + surfaceCacheMs.ToString("F2") + " capAge=" + CapMaxAge().ToString("F2") + " gRB=" + (groundCache == null ? 0 : groundCache.LastRebuildMs).ToString("F2") + " gDR=" + (groundCache == null ? 0 : groundCache.LastDrawMs).ToString("F2") + " cRB=" + CacheTiming(true).ToString("F2") + " cDR=" + CacheTiming(false).ToString("F2") + " groundChunks[" + (groundCache == null ? "null" : groundCache.Describe()) + "]" + summary.ToString());
+            }
             swapChain.Present(0, DXGI.PresentFlags.None);
         }
 
         /// <summary>
-        /// Draws the snowflakes as soft round blobs. A single pre-rendered sprite is scaled to
-        /// the size of the flake, which is both prettier than a hard ellipse and cheaper than
-        /// drawing a halo and a core separately.
+        /// A soft dark band under every visible ridge. Without it the snow reads as a sticker
+        /// on the title bar instead of sitting on top of it.
         /// </summary>
-        private void DrawFlakes(D2D1.DeviceContext ctx)
+        private void DrawContactShadows(D2D1.DeviceContext ctx)
+        {
+            if (ledgeManager.Ledges.Count == 0) return;
+            D2D1.LinearGradientBrush shadow = gpu.ShadowBrush;
+            shadow.StartPoint = new Vector2(0f, 0f);
+            shadow.EndPoint = new Vector2(0f, (float)SnowLook.ShadowDepth);
+
+            foreach (KeyValuePair<IntPtr, LedgeManager.LedgeState> pair in ledgeManager.Ledges)
+            {
+                LedgeView view = pair.Value.View;
+                if (view.SpanCount == 0 || view.Vis == null) continue;
+                if (!HasSnow(view.Vis, 0.04)) continue;
+
+                ctx.Transform = new RawMatrix3x2(1f, 0f, 0f, 1f, (float)view.Left, (float)view.Top);
+                for (int s = 0; s < view.SpanCount; s++)
+                {
+                    double u0 = view.SpanLeft[s] - view.Left;
+                    double u1 = view.SpanRight[s] - view.Left;
+                    if (u1 - u0 < 0.5) continue;
+                    // One rectangle per visible span: the gradient is vertical, so there is no
+                    // need to issue one fill per column.
+                    ctx.FillRectangle(new RawRectangleF((float)u0, 0f, (float)u1, (float)SnowLook.ShadowDepth), shadow);
+                }
+            }
+            ctx.Transform = new RawMatrix3x2(1f, 0f, 0f, 1f, 0f, 0f);
+        }
+
+        /// <summary>The snow that piled up on the bottom of the screen.</summary>
+        private void DrawGround(D2D1.DeviceContext ctx, SnowChunkBudget budget)
+        {
+            double[] heights = Engine.GroundVis;
+            int n = heights.Length;
+            if (n < 2 || groundCache == null) return;
+
+            double maxH = 0;
+            for (int i = 0; i < n; i++) { if (heights[i] > maxH) maxH = heights[i]; }
+            double limit = GroundLimit;
+            double depth = Math.Max(maxH, 0.5 * limit);
+
+            groundCache.Sync(heights, groundSpanLeft, groundSpanRight, 1, 0, dipHeight, depth);
+            groundCache.Rebuild(heights, budget);
+            if (groundCache.MaxDirtyAgeMs > maxChunkAgeMs) maxChunkAgeMs = groundCache.MaxDirtyAgeMs;
+            groundCache.Draw(ctx, gpu.BodyBrush, noRim ? null : gpu.RimOuter, noRim ? null : gpu.RimGlow, noRim ? null : gpu.RimInner);
+        }
+
+        /// <summary>
+        /// The snow ridges that sit on the top edges of the visible windows. Every ridge is
+        /// drawn only on the parts of the edge that are not covered by another window.
+        /// </summary>
+        private void DrawWindowCaps(D2D1.DeviceContext ctx, SnowChunkBudget budget)
+        {
+            DropStaleCaches();
+            if (ledgeManager.Ledges.Count == 0) return;
+
+            foreach (KeyValuePair<IntPtr, LedgeManager.LedgeState> pair in ledgeManager.Ledges)
+            {
+                LedgeView view = pair.Value.View;
+                double[] heights = view.Vis;
+                if (heights == null || heights.Length < 2 || view.SpanCount == 0)
+                {
+                    DropCache(pair.Key);
+                    continue;
+                }
+                if (!HasSnow(heights, 0.04))
+                {
+                    continue;
+                }
+
+                SnowSurfaceCache cache;
+                if (!capCaches.TryGetValue(pair.Key, out cache))
+                {
+                    cache = new SnowSurfaceCache(gpu.D2dFactory);
+                    cache.Skirt = SnowLook.CapSkirt;
+                    capCaches[pair.Key] = cache;
+                }
+
+                double maxH = 0;
+                for (int b = 0; b < heights.Length; b++) { if (heights[b] > maxH) maxH = heights[b]; }
+                double depth = Math.Max(maxH, 0.5 * Engine.MaxDepth);
+
+                cache.Sync(heights, view.SpanLeft, view.SpanRight, view.SpanCount, view.Left, view.Top, depth);
+                cache.Rebuild(heights, budget);
+                if (cache.MaxDirtyAgeMs > maxChunkAgeMs) maxChunkAgeMs = cache.MaxDirtyAgeMs;
+                cache.Draw(ctx, gpu.BodyBrush, noRim ? null : gpu.RimOuter, noRim ? null : gpu.RimGlow, noRim ? null : gpu.RimInner);
+            }
+        }
+
+        private static bool HasSnow(double[] heights, double threshold)
+        {
+            if (heights == null) return false;
+            for (int i = 0; i < heights.Length; i++)
+            {
+                if (heights[i] > threshold) return true;
+            }
+            return false;
+        }
+
+        private double CacheTiming(bool rebuild)
+        {
+            double sum = 0;
+            foreach (KeyValuePair<IntPtr, SnowSurfaceCache> pair in capCaches)
+            {
+                sum += rebuild ? pair.Value.LastRebuildMs : pair.Value.LastDrawMs;
+            }
+            return sum;
+        }
+
+        private double CapMaxAge()
+        {
+            double max = 0;
+            foreach (KeyValuePair<IntPtr, SnowSurfaceCache> pair in capCaches)
+            {
+                if (pair.Value.MaxDirtyAgeMs > max) max = pair.Value.MaxDirtyAgeMs;
+            }
+            return max;
+        }
+
+        private double MaxFallen()
+        {
+            double max = 0;
+            for (int i = 0; i < Engine.Clumps.Count; i++) { if (Engine.Clumps[i].Fallen > max) max = Engine.Clumps[i].Fallen; }
+            return max;
+        }
+
+        private static double MaxOf(double[] values)
+        {
+            if (values == null) return 0;
+            double max = 0;
+            for (int i = 0; i < values.Length; i++) { if (values[i] > max) max = values[i]; }
+            return max;
+        }
+
+        /// <summary>
+        /// Small deterministic sparkles on the snow surface: this is what makes the pile read
+        /// as crystals instead of a painted shape. Anchors are hashed per bucket, so they do
+        /// not jump around between frames.
+        /// </summary>
+        private void DrawGlints(D2D1.DeviceContext ctx)
+        {
+            if (glintSprite == null) return;
+            int drawn = 0;
+
+            drawn = DrawGlintsFor(ctx, Engine.GroundVis, 0x534E4F57, 0, dipHeight, drawn);
+
+            foreach (KeyValuePair<IntPtr, LedgeManager.LedgeState> pair in ledgeManager.Ledges)
+            {
+                LedgeView view = pair.Value.View;
+                if (view.Vis == null) continue;
+                int key = pair.Key.ToInt32();
+                drawn = DrawGlintsFor(ctx, view.Vis, key, view.Left, view.Top, drawn);
+                if (drawn >= 48) return;
+            }
+        }
+
+        private int DrawGlintsFor(D2D1.DeviceContext ctx, double[] heights, int key,
+                                  double originX, double baseY, int drawn)
+        {
+            if (heights == null) return drawn;
+            for (int i = 0; i < heights.Length; i++)
+            {
+                if (drawn >= 48) return drawn;
+                if (heights[i] < 2.5) continue;
+                if (SnowLook.Hash01(key, i) >= 0.11) continue;
+
+                double h1 = SnowLook.Hash01(key + 7, i);
+                double h2 = SnowLook.Hash01(key + 13, i);
+                double h3 = SnowLook.Hash01(key + 29, i);
+                double radius = 1.8 + 2.0 * h1;
+                double omega = 1.6 + 2.6 * h2;
+                double phase = h3 * Math.PI * 2.0;
+                double pulse = Math.Sin(omega * Engine.Time + phase);
+                if (pulse <= 0) continue;
+                float alpha = (float)(0.85 * Math.Pow(pulse, 6.0));
+                if (alpha <= 0.02f) continue;
+
+                float x = (float)(originX + (i + 0.5) * SnowEngine.SPACING);
+                float y = (float)(baseY - heights[i]);
+                float r = (float)radius;
+                ctx.DrawBitmap(glintSprite,
+                    new RawRectangleF(x - r, y - r, x + r, y + r),
+                    alpha, D2D1.BitmapInterpolationMode.Linear);
+                drawn++;
+            }
+            return drawn;
+        }
+
+        /// <summary>
+        /// Still-wet snow just below the surface. Melted snow reads darker until it dries,
+        /// which is what makes a cursor trail look like melting instead of erasing.
+        /// </summary>
+        private void DrawWetFilm(D2D1.DeviceContext ctx)
+        {
+            int budget = 64;
+            budget = DrawWetFor(ctx, Engine.GroundVis, Engine.GroundWet, 0, dipHeight, budget);
+            if (budget <= 0) return;
+            foreach (KeyValuePair<IntPtr, LedgeManager.LedgeState> pair in ledgeManager.Ledges)
+            {
+                LedgeView view = pair.Value.View;
+                budget = DrawWetFor(ctx, view.Vis, view.Wet, view.Left, view.Top, budget);
+                if (budget <= 0) break;
+            }
+            ctx.Transform = new RawMatrix3x2(1f, 0f, 0f, 1f, 0f, 0f);
+        }
+
+        private int DrawWetFor(D2D1.DeviceContext ctx, double[] vis, double[] wet,
+                               double originX, double baseY, int budget)
+        {
+            if (vis == null || wet == null) return budget;
+            int n = Math.Min(vis.Length, wet.Length);
+            if (n == 0) return budget;
+            ctx.Transform = new RawMatrix3x2(1f, 0f, 0f, 1f, (float)originX, (float)baseY);
+            for (int i = 0; i < n && budget > 0; i++)
+            {
+                if (wet[i] <= 0.05) continue;
+                double w = Math.Min(wet[i], 2.5);
+                float alpha = (float)Math.Min(0.5, wet[i] * 0.35);
+                if (alpha <= 0.01f) continue;
+                double surface = vis[i] > 0.02 ? vis[i] : 0.0;
+                gpu.WetBrush.Opacity = alpha;
+                ctx.FillRectangle(new RawRectangleF(
+                    (float)(i * SnowEngine.SPACING), (float)(-surface),
+                    (float)((i + 1) * SnowEngine.SPACING), (float)(-surface + w)), gpu.WetBrush);
+                budget--;
+            }
+            return budget;
+        }
+
+        /// <summary>Falling clumps of snow: a big soft ball plus a slightly offset small one.</summary>
+        private void DrawClumps(D2D1.DeviceContext ctx)
+        {
+            if (flakeSprite == null) return;
+            List<Clump> clumps = Engine.Clumps;
+            for (int i = 0; i < clumps.Count; i++)
+            {
+                Clump c = clumps[i];
+                if (c.R <= 0.1 || c.Hold > 0.5) continue;
+                float r = (float)c.R;
+                ctx.DrawBitmap(flakeSprite,
+                    new RawRectangleF((float)c.X - r, (float)c.Y - r, (float)c.X + r, (float)c.Y + r),
+                    0.95f, D2D1.BitmapInterpolationMode.Linear);
+                float rs = r * 0.62f;
+                float ox = (float)c.X + r * 0.35f;
+                float oy = (float)c.Y - r * 0.2f;
+                ctx.DrawBitmap(flakeSprite,
+                    new RawRectangleF(ox - rs, oy - rs, ox + rs, oy + rs),
+                    0.8f, D2D1.BitmapInterpolationMode.Linear);
+            }
+        }
+        private void DrawFlakes(D2D1.DeviceContext ctx, bool near)
         {
             if (flakeSprite == null) return;
             List<Flake> flakes = Engine.Flakes;
@@ -210,6 +485,7 @@ namespace SnowEffect
             {
                 Flake f = flakes[i];
                 if (f.R <= 0.05) continue;
+                if ((f.Depth > 0.6) != near) continue;
 
                 // Far flakes are dimmer and smaller, near ones are brighter: that is what
                 // turns a flat sheet of dots into a field with depth. The floor is high enough
@@ -230,246 +506,44 @@ namespace SnowEffect
 
         private void DrawParticles(D2D1.DeviceContext ctx)
         {
-            if (flakeSprite == null) return;
             List<Particle> particles = Engine.Particles;
             for (int i = 0; i < particles.Count; i++)
             {
                 Particle p = particles[i];
                 if (p.R <= 0.05 || p.Life <= 0) continue;
+                D2D1.Bitmap1 sprite = p.Kind == 1 ? dropSprite : flakeSprite;
+                if (sprite == null) continue;
                 float alpha = (float)(0.85 * p.Life);
+                if (p.Kind == 1) alpha = (float)(0.95 * p.Life);
                 if (alpha <= 0.02f) continue;
                 float r = (float)p.R;
-                ctx.DrawBitmap(flakeSprite,
+                ctx.DrawBitmap(sprite,
                     new RawRectangleF((float)p.X - r, (float)p.Y - r, (float)p.X + r, (float)p.Y + r),
                     alpha, D2D1.BitmapInterpolationMode.Linear);
             }
         }
 
-        /// <summary>The snow that piled up on the bottom of the screen.</summary>
-        private void DrawGround(D2D1.DeviceContext ctx, D2D1.SolidColorBrush brush)
+        private void DropCache(IntPtr hwnd)
         {
-            double[] heights = Engine.SnowHeight;
-            int n = heights.Length;
-            if (n < 2) return;
-
-            bool rebuild = groundGeometry == null || groundSnapshot == null || groundSnapshot.Length != n;
-            if (!rebuild)
-            {
-                for (int i = 0; i < n; i++)
-                {
-                    if (Math.Abs(heights[i] - groundSnapshot[i]) > GroundEpsilon)
-                    {
-                        rebuild = true;
-                        break;
-                    }
-                }
-            }
-
-            // Rebuilding a geometry is the expensive part of a frame, so it is rate limited.
-            int now = Environment.TickCount;
-            if (rebuild && now - groundBuiltAt < RebuildIntervalMs) rebuild = false;
-
-            if (rebuild)
-            {
-                long r0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                if (groundGeometry != null)
-                {
-                    groundGeometry.Dispose();
-                    groundGeometry = null;
-                }
-
-                segmentScratch.Clear();
-                SnowProfile.BuildSurface(heights, 0, n - 1, 0, dipHeight, dipWidth, segmentScratch);
-
-                D2D1.PathGeometry geometry = new D2D1.PathGeometry(gpu.D2dFactory);
-                using (D2D1.GeometrySink sink = geometry.Open())
-                {
-                    sink.BeginFigure(new Vector2(0f, dipHeight), D2D1.FigureBegin.Filled);
-                    sink.AddLine(new Vector2(0f, (float)(dipHeight - heights[0])));
-                    for (int i = 0; i < segmentScratch.Count; i++)
-                    {
-                        D2D1.QuadraticBezierSegment segment = new D2D1.QuadraticBezierSegment();
-                        segment.Point1 = new Vector2(segmentScratch[i].Cx, segmentScratch[i].Cy);
-                        segment.Point2 = new Vector2(segmentScratch[i].Ex, segmentScratch[i].Ey);
-                        sink.AddQuadraticBezier(segment);
-                    }
-                    sink.AddLine(new Vector2(dipWidth, (float)(dipHeight - heights[n - 1])));
-                    sink.AddLine(new Vector2(dipWidth, dipHeight));
-                    sink.EndFigure(D2D1.FigureEnd.Closed);
-                    sink.Close();
-                }
-                groundGeometry = geometry;
-
-                if (groundSnapshot == null || groundSnapshot.Length != n) groundSnapshot = new double[n];
-                Array.Copy(heights, groundSnapshot, n);
-                groundBuiltAt = now;
-
-                long r1 = System.Diagnostics.Stopwatch.GetTimestamp();
-                groundRebuildMs += (r1 - r0) / (System.Diagnostics.Stopwatch.Frequency / 1000.0);
-                groundRebuildCount++;
-            }
-
-            ctx.FillGeometry(groundGeometry, brush);
-        }
-
-        /// <summary>
-        /// The snow ridges that sit on the top edges of the visible windows. Every ridge is
-        /// drawn only on the parts of the edge that are not covered by another window.
-        /// </summary>
-        private void DrawWindowCaps(D2D1.DeviceContext ctx, D2D1.SolidColorBrush brush)
-        {
-            DropStaleCaps();
-            if (ledgeManager.Ledges.Count == 0) return;
-            int now = Environment.TickCount;
-
-            foreach (KeyValuePair<IntPtr, LedgeManager.LedgeState> pair in ledgeManager.Ledges)
-            {
-                LedgeView view = pair.Value.View;
-                double[] heights = view.Heights;
-                if (heights == null || heights.Length < 2 || view.SpanCount == 0)
-                {
-                    DropCap(pair.Key);
-                    continue;
-                }
-
-                bool any = false;
-                for (int b = 0; b < heights.Length; b++)
-                {
-                    if (heights[b] > 0.04) { any = true; break; }
-                }
-                if (!any)
-                {
-                    DropCap(pair.Key);
-                    continue;
-                }
-
-                CapCache cache;
-                if (!caps.TryGetValue(pair.Key, out cache))
-                {
-                    cache = new CapCache();
-                    caps[pair.Key] = cache;
-                }
-
-                bool rebuild = cache.Geometry == null
-                    || cache.Heights == null || cache.Heights.Length != heights.Length
-                    || Math.Abs(cache.Left - view.Left) > 0.5
-                    || Math.Abs(cache.Right - view.Right) > 0.5
-                    || Math.Abs(cache.Top - view.Top) > 0.5
-                    || cache.SpanCount != view.SpanCount
-                    || !SpansMatch(cache, view)
-                    || HeightsChanged(cache.Heights, heights, CapEpsilon);
-
-                if (rebuild && now - cache.BuiltAt < RebuildIntervalMs) rebuild = false;
-
-                if (rebuild)
-                {
-                    BuildCap(cache, view, heights);
-                    cache.BuiltAt = now;
-                }
-
-                if (cache.Geometry != null) ctx.FillGeometry(cache.Geometry, brush);
-            }
-        }
-
-        private static bool HeightsChanged(double[] cached, double[] current, double epsilon)
-        {
-            if (cached == null || cached.Length != current.Length) return true;
-            for (int i = 0; i < current.Length; i++)
-            {
-                if (Math.Abs(cached[i] - current[i]) > epsilon) return true;
-            }
-            return false;
-        }
-
-        private static bool SpansMatch(CapCache cache, LedgeView view)
-        {
-            if (cache.SpanLeft.Length < view.SpanCount) return false;
-            for (int i = 0; i < view.SpanCount; i++)
-            {
-                if (Math.Abs(cache.SpanLeft[i] - view.SpanLeft[i]) > 0.5) return false;
-                if (Math.Abs(cache.SpanRight[i] - view.SpanRight[i]) > 0.5) return false;
-            }
-            return true;
-        }
-
-        private void BuildCap(CapCache cache, LedgeView view, double[] heights)
-        {
-            if (cache.Geometry != null)
-            {
-                cache.Geometry.Dispose();
-                cache.Geometry = null;
-            }
-
-            D2D1.PathGeometry geometry = new D2D1.PathGeometry(gpu.D2dFactory);
-            using (D2D1.GeometrySink sink = geometry.Open())
-            {
-                for (int s = 0; s < view.SpanCount; s++)
-                {
-                    double x0 = view.SpanLeft[s];
-                    double x1 = view.SpanRight[s];
-                    if (x1 - x0 < 0.5) continue;
-
-                    double h0 = SnowProfile.HeightAt(heights, view.Left, x0);
-                    double h1 = SnowProfile.HeightAt(heights, view.Left, x1);
-
-                    segmentScratch.Clear();
-                    SnowProfile.BuildSpanSurface(heights, view.Left, view.Top, x0, x1, segmentScratch);
-
-                    sink.BeginFigure(new Vector2((float)x0, (float)(view.Top + CapSkirt)), D2D1.FigureBegin.Filled);
-                    sink.AddLine(new Vector2((float)x0, (float)(view.Top - h0)));
-                    for (int i = 0; i < segmentScratch.Count; i++)
-                    {
-                        D2D1.QuadraticBezierSegment segment = new D2D1.QuadraticBezierSegment();
-                        segment.Point1 = new Vector2(segmentScratch[i].Cx, segmentScratch[i].Cy);
-                        segment.Point2 = new Vector2(segmentScratch[i].Ex, segmentScratch[i].Ey);
-                        sink.AddQuadraticBezier(segment);
-                    }
-                    sink.AddLine(new Vector2((float)x1, (float)(view.Top - h1)));
-                    sink.AddLine(new Vector2((float)x1, (float)(view.Top + CapSkirt)));
-                    sink.EndFigure(D2D1.FigureEnd.Closed);
-                }
-                sink.Close();
-            }
-
-            cache.Geometry = geometry;
-            cache.Heights = (double[])heights.Clone();
-            cache.Left = view.Left;
-            cache.Right = view.Right;
-            cache.Top = view.Top;
-            cache.SpanCount = view.SpanCount;
-            if (cache.SpanLeft.Length < view.SpanCount)
-            {
-                cache.SpanLeft = new double[view.SpanCount];
-                cache.SpanRight = new double[view.SpanCount];
-            }
-            for (int i = 0; i < view.SpanCount; i++)
-            {
-                cache.SpanLeft[i] = view.SpanLeft[i];
-                cache.SpanRight[i] = view.SpanRight[i];
-            }
-        }
-
-        private void DropCap(IntPtr hwnd)
-        {
-            CapCache cache;
-            if (!caps.TryGetValue(hwnd, out cache)) return;
-            if (cache.Geometry != null) cache.Geometry.Dispose();
-            caps.Remove(hwnd);
+            SnowSurfaceCache cache;
+            if (!capCaches.TryGetValue(hwnd, out cache)) return;
+            cache.Dispose();
+            capCaches.Remove(hwnd);
         }
 
         /// <summary>Frees the geometry of windows that are not on this screen any more.</summary>
-        private void DropStaleCaps()
+        private void DropStaleCaches()
         {
-            if (caps.Count == 0) return;
+            if (capCaches.Count == 0) return;
             List<IntPtr> stale = null;
-            foreach (KeyValuePair<IntPtr, CapCache> pair in caps)
+            foreach (KeyValuePair<IntPtr, SnowSurfaceCache> pair in capCaches)
             {
                 if (ledgeManager.Ledges.ContainsKey(pair.Key)) continue;
                 if (stale == null) stale = new List<IntPtr>();
                 stale.Add(pair.Key);
             }
             if (stale == null) return;
-            for (int i = 0; i < stale.Count; i++) DropCap(stale[i]);
+            for (int i = 0; i < stale.Count; i++) DropCache(stale[i]);
         }
 
         /// <summary>
@@ -523,23 +597,110 @@ namespace SnowEffect
                     }
                 }
 
-                D2D1.BitmapProperties1 props = new D2D1.BitmapProperties1();
-                props.PixelFormat = new D2D1.PixelFormat(DXGI.Format.B8G8R8A8_UNorm, D2D1.AlphaMode.Premultiplied);
-                props.DpiX = 96;
-                props.DpiY = 96;
-                props.BitmapOptions = D2D1.BitmapOptions.None;
-
-                using (DataStream stream = new DataStream(pixels.Length, true, true))
-                {
-                    stream.Write(pixels, 0, pixels.Length);
-                    stream.Seek(0, System.IO.SeekOrigin.Begin);
-                    flakeSprite = new D2D1.Bitmap1(gpu.Context, new Size2(size, size), stream, size * 4, props);
-                }
+                flakeSprite = CreateSpriteBitmap(pixels, size);
                 DebugLog.Write("flake sprite created " + size + "x" + size);
             }
             catch (Exception ex)
             {
                 DebugLog.WriteAlways("flake sprite failed: " + ex.GetType().Name + " " + ex.Message);
+            }
+        }
+
+        /// <summary>4-point star used for the sparkles on the snow surface.</summary>
+        private void CreateGlintSprite()
+        {
+            const int size = 32;
+            try
+            {
+                byte[] pixels = new byte[size * size * 4];
+                double center = size / 2.0;
+                double radius = size / 2.0;
+                for (int y = 0; y < size; y++)
+                {
+                    for (int x = 0; x < size; x++)
+                    {
+                        double dx = (x + 0.5 - center) / radius;
+                        double dy = (y + 0.5 - center) / radius;
+                        double ax = Math.Abs(dx);
+                        double ay = Math.Abs(dy);
+                        double armH = Math.Max(0.0, 1.0 - ax) * Math.Max(0.0, 1.0 - ay / 0.18);
+                        double armV = Math.Max(0.0, 1.0 - ay) * Math.Max(0.0, 1.0 - ax / 0.18);
+                        double d = Math.Sqrt(dx * dx + dy * dy);
+                        double core = Math.Exp(-(d / 0.25) * (d / 0.25));
+                        double alpha = Math.Min(1.0, Math.Max(armH, armV) + core);
+                        WritePremultiplied(pixels, size, x, y, alpha, 1f, 1f, 1f);
+                    }
+                }
+                glintSprite = CreateSpriteBitmap(pixels, size);
+                DebugLog.Write("glint sprite created " + size + "x" + size);
+            }
+            catch (Exception ex)
+            {
+                DebugLog.WriteAlways("glint sprite failed: " + ex.GetType().Name + " " + ex.Message);
+            }
+        }
+
+        /// <summary>Soft blue-white blob used for water drops.</summary>
+        private void CreateDropSprite()
+        {
+            const int size = 32;
+            try
+            {
+                byte[] pixels = new byte[size * size * 4];
+                double center = size / 2.0;
+                double radius = size / 2.0;
+                for (int y = 0; y < size; y++)
+                {
+                    for (int x = 0; x < size; x++)
+                    {
+                        double dx = x + 0.5 - center;
+                        double dy = y + 0.5 - center;
+                        double t = Math.Sqrt(dx * dx + dy * dy) / radius;
+                        double alpha;
+                        if (t <= 0.35) alpha = 1.0;
+                        else if (t >= 1.0) alpha = 0.0;
+                        else
+                        {
+                            double s = (t - 0.35) / 0.65;
+                            alpha = 1.0 - (s * s * (3.0 - 2.0 * s));
+                        }
+                        WritePremultiplied(pixels, size, x, y, alpha, SnowLook.DropR, SnowLook.DropG, SnowLook.DropB);
+                    }
+                }
+                dropSprite = CreateSpriteBitmap(pixels, size);
+                DebugLog.Write("drop sprite created " + size + "x" + size);
+            }
+            catch (Exception ex)
+            {
+                DebugLog.WriteAlways("drop sprite failed: " + ex.GetType().Name + " " + ex.Message);
+            }
+        }
+
+        private static void WritePremultiplied(byte[] pixels, int size, int x, int y, double alpha, float r, float g, float b)
+        {
+            int a = (int)(alpha * 255.0 + 0.5);
+            if (a < 0) a = 0;
+            if (a > 255) a = 255;
+            int off = (y * size + x) * 4;
+            pixels[off] = (byte)(b * 255f * alpha);      // B
+            pixels[off + 1] = (byte)(g * 255f * alpha);  // G
+            pixels[off + 2] = (byte)(r * 255f * alpha);  // R
+            pixels[off + 3] = (byte)a;                   // A
+        }
+
+        private D2D1.Bitmap1 CreateSpriteBitmap(byte[] pixels, int size)
+        {
+            D2D1.BitmapProperties1 props = new D2D1.BitmapProperties1();
+            props.PixelFormat = new D2D1.PixelFormat(DXGI.Format.B8G8R8A8_UNorm, D2D1.AlphaMode.Premultiplied);
+            props.DpiX = 96;
+            props.DpiY = 96;
+            props.BitmapOptions = D2D1.BitmapOptions.None;
+
+            using (DataStream stream = new DataStream(pixels.Length, true, true))
+            {
+                stream.Write(pixels, 0, pixels.Length);
+                stream.Seek(0, System.IO.SeekOrigin.Begin);
+                return new D2D1.Bitmap1(gpu.Context, new Size2(size, size), stream, size * 4, props);
             }
         }
 
@@ -564,9 +725,11 @@ namespace SnowEffect
                 if (swapChain != null) swapChain.Dispose();
                 if (visual != null) visual.Dispose();
                 if (flakeSprite != null) flakeSprite.Dispose();
-                if (groundGeometry != null) groundGeometry.Dispose();
-                foreach (CapCache cap in caps.Values) { if (cap.Geometry != null) cap.Geometry.Dispose(); }
-                caps.Clear();
+                if (glintSprite != null) glintSprite.Dispose();
+                if (dropSprite != null) dropSprite.Dispose();
+                if (groundCache != null) { groundCache.Dispose(); groundCache = null; }
+                foreach (SnowSurfaceCache cap in capCaches.Values) cap.Dispose();
+                capCaches.Clear();
                 if (compositionTarget != null) compositionTarget.Dispose();
             }
             catch (Exception)

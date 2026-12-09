@@ -32,6 +32,21 @@ namespace SnowEffect
         public D2D1.DeviceContext Context;
         public D2D1.SolidColorBrush Brush;
 
+        // Snow body gradient (anchored to the baseline, so thin snow reads as transparent and
+        // deep snow as solid) and the contact shadow under a window ridge.
+        public D2D1.GradientStopCollection BodyStopCollection;
+        public D2D1.GradientStopCollection ShadowStopCollection;
+        public D2D1.LinearGradientBrush BodyBrush;
+        public D2D1.LinearGradientBrush ShadowBrush;
+
+        // Rim highlight: outer line, soft glow and the refracted inner line below the surface.
+        public D2D1.SolidColorBrush RimOuter;
+        public D2D1.SolidColorBrush RimGlow;
+        public D2D1.SolidColorBrush RimInner;
+
+        // Wet film / water drop colour.
+        public D2D1.SolidColorBrush WetBrush;
+
         private IntPtr compDevice;
         private bool disposed;
 
@@ -89,6 +104,42 @@ namespace SnowEffect
             // background, but unlike pure white it stays visible on a light one.
             Brush = new D2D1.SolidColorBrush(Context, new Color4(SnowColorR, SnowColorG, SnowColorB, 1f));
             Brush.Opacity = 0.9f;
+
+            BodyStopCollection = CreateStops(SnowLook.BodyStops);
+            ShadowStopCollection = CreateStops(SnowLook.ShadowStops);
+
+            D2D1.LinearGradientBrushProperties bodyProps = new D2D1.LinearGradientBrushProperties();
+            bodyProps.StartPoint = new RawVector2(0f, 0f);
+            bodyProps.EndPoint = new RawVector2(0f, -16f);
+            BodyBrush = new D2D1.LinearGradientBrush(Context, bodyProps, BodyStopCollection);
+
+            D2D1.LinearGradientBrushProperties shadowProps = new D2D1.LinearGradientBrushProperties();
+            shadowProps.StartPoint = new RawVector2(0f, 0f);
+            shadowProps.EndPoint = new RawVector2(0f, (float)SnowLook.ShadowDepth);
+            ShadowBrush = new D2D1.LinearGradientBrush(Context, shadowProps, ShadowStopCollection);
+
+            RimOuter = new D2D1.SolidColorBrush(Context, new Color4(SnowLook.HiR, SnowLook.HiG, SnowLook.HiB, 1f));
+            RimOuter.Opacity = 0.92f;
+            RimGlow = new D2D1.SolidColorBrush(Context, new Color4(SnowLook.HiR, SnowLook.HiG, SnowLook.HiB, 1f));
+            RimGlow.Opacity = 0.22f;
+            RimInner = new D2D1.SolidColorBrush(Context, new Color4(SnowLook.BodyR, SnowLook.BodyG, SnowLook.BodyB, 1f));
+            RimInner.Opacity = 0.35f;
+
+            WetBrush = new D2D1.SolidColorBrush(Context, new Color4(SnowLook.WetR, SnowLook.WetG, SnowLook.WetB, 1f));
+            WetBrush.Opacity = 0.35f;
+        }
+
+        private D2D1.GradientStopCollection CreateStops(SnowLook.GradientStopData[] data)
+        {
+            D2D1.GradientStop[] stops = new D2D1.GradientStop[data.Length];
+            for (int i = 0; i < data.Length; i++)
+            {
+                D2D1.GradientStop stop = new D2D1.GradientStop();
+                stop.Position = data[i].Position;
+                stop.Color = new Color4(data[i].R, data[i].G, data[i].B, data[i].A);
+                stops[i] = stop;
+            }
+            return new D2D1.GradientStopCollection(Context, stops, D2D1.Gamma.StandardRgb, D2D1.ExtendMode.Clamp);
         }
 
         public DXGI.SwapChain1 CreateSwapChain(int width, int height)
@@ -158,6 +209,14 @@ namespace SnowEffect
         {
             if (disposed) return;
             disposed = true;
+            if (WetBrush != null) WetBrush.Dispose();
+            if (RimInner != null) RimInner.Dispose();
+            if (RimGlow != null) RimGlow.Dispose();
+            if (RimOuter != null) RimOuter.Dispose();
+            if (BodyBrush != null) BodyBrush.Dispose();
+            if (ShadowBrush != null) ShadowBrush.Dispose();
+            if (BodyStopCollection != null) BodyStopCollection.Dispose();
+            if (ShadowStopCollection != null) ShadowStopCollection.Dispose();
             if (Brush != null) Brush.Dispose();
             if (Context != null) Context.Dispose();
             if (D2dDevice != null) D2dDevice.Dispose();

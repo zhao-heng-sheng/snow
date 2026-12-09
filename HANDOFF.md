@@ -1,21 +1,25 @@
 # 交接文档：下雪特效（GPU 原生重写）
 
 > 面向接管本任务的其他 AI。读完本文应能独立继续开发、验证和发布。
-> 最后更新：2026-12-09，对应 `feature/window-snow`（v2.2：雪花与积雪物理/绘制重写）。
+> 最后更新：2026-12-09，对应分支 `feature/fx-v24`（v2.4：通透渲染 + 显示平滑 + 鼠标热场融化 + 抖落物理）。
+> 设计文档：`D:\AgentWorkspaces\snow-fx-optimize-20261209\雪效改进方案-v2.4.md`；
+> 实施与验收记录：同目录 `雪效改进实施记录-v2.4.md`。
 
 ## 0. 一句话现状
 
 原 Electron 下雪特效已重写为**原生单进程 GPU 程序**（.NET Framework + D3D11/Direct2D/DirectComposition），
-内存 70 MB、CPU 约 20–30% 单核（原版 402 MB / 117%）。鼠标穿透、设置窗口、托盘/控制条、多屏都已验证；
-**「窗口当作有体积的物体 + 窗沿积雪 + 移动抖落」已实现并修好空转 bug，但可视化手感尚未最终验收**。
+内存约 75 MB、CPU 约 12–20% 单核。鼠标穿透、设置窗口、托盘/控制条、多屏都已验证。
+v2.4 的四项改进（四层雪体、显示高度低通 + 脏块重建、鼠标热场融化、摩擦+惯性抖落与质量账本）已实现，
+22 项 headless 量化验收全部通过；**尚未做全屏主观验收，也尚未合并到 master**。
 
 ## 1. 仓库与分支
 
 - 仓库：`https://github.com/zhao-heng-sheng/snow`
-- `master` = `a91c10e`（稳定 GPU 版，**不含**窗口积雪）
-- `feature/window-snow` = `c604260`（= master + 4 个提交：窗口积雪实验、最大化窗口排除、窗沿高度数组修复、清理）
-- 两分支均已推送，`feature` 是 `master` 的直接后代（可 `git merge --ff-only`）
-- 当前工作副本最后一次构建是 feature 版本；合并前请重新确认分支
+- `master` = v2.3 稳定 GPU 版（不含 v2.4 改动）
+- `feature/fx-v24` = master + v2.4 全部实现（本轮），**未合并**
+- 当前工作副本在 `feature/fx-v24` 上；`dist\` 里的 exe 可能仍是旧版本，验证请用
+  `D:\AgentWorkspaces\snow-fx-optimize-20261209\harness\build-app.ps1` 输出到独立目录，
+  避免被正在运行的 `dist\下雪特效.exe` 占用文件。
 
 ## 2. 目录与文件职责
 
@@ -27,13 +31,14 @@ lib/*.dll             SharpDX 4.2.0（6 个托管 DLL，运行必须与 exe 同�
 src/Native.cs         Win32 P/Invoke（窗口、分层窗口、显示器、DIB）
 src/NativeMore.cs     Win32 P/Invoke（消息循环、托盘、菜单、设置窗口、GDI 绘制辅助）
 src/IOverlay.cs       叠层接口 IOverlay + 共享窗口类（WM_NCHITTEST=HTTRANSPARENT）
-src/GpuContext.cs     D3D11 设备 / DXGI 工厂 / DComp 设备 / D2D 设备上下文 / 白色画刷
-src/GpuOverlayWindow.cs  GPU 叠层：合成交换链、DIP 渲染、雪花精灵/地面积雪/窗沿雪棱绘制
-src/LedgeManager.cs   每屏各自的窗沿积雪状态：新建/移动/缩放/关闭检测，抖落粒子与溢出
-src/WindowTracker.cs  可见窗口枚举、z 序与遮挡区间（**只报几何，不存任何积雪状态**）
-src/SnowProfile.cs    积雪轮廓构建（地面曲线 + 窗沿雪棱），GPU 与离线预览共用同一套几何
-src/SnowEngine.cs     雪花/风力/落地粒子/地面与窗沿积雪模拟（v2.2 重写）
-src/SnowRenderer.cs   软件光栅化（仅软件回退路径使用）
+src/GpuContext.cs     D3D11 设备 / DXGI 工厂 / DComp 设备 / D2D 设备上下文 / 共享画刷（渐变雪体、阴影、高光、湿膜）
+src/GpuOverlayWindow.cs  GPU 叠层：四层雪体、闪点、湿膜、团块、水滴、远近雪花分层
+src/SnowSurfaceCache.cs 分块几何缓存（body + rim、局部坐标、脏块判定、每帧重建预算）
+src/LedgeManager.cs   每屏各自的窗沿积雪状态：每帧轮询真实窗口矩形，把 dx/dy 交给 LedgeSlide
+src/WindowTracker.cs  可见窗口枚举、z 序与遮挡（只报几何，不存任何积雪状态）
+src/SnowProfile.cs    积雪轮廓构建 + SnowLook（调色板/渐变停点/CPU 深度表/沉积核/融化核/hash）
+src/SnowEngine.cs     雪花/风/落地粒子/地面与窗沿积雪/融化热场/团块与质量账本
+src/SnowRenderer.cs   软件光栅化（仅软件回退路径使用，与 GPU 共用 SnowLook）
 src/OverlayWindow.cs  软件回退：WS_EX_LAYERED + UpdateLayeredWindow
 src/DibPool.cs        软件回退的共享 DIB 池
 src/SettingsWindow.cs 原生设置窗口（Win32 + GDI+ 自绘，深色渐变/滑杆/按钮）
@@ -103,21 +108,30 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
   - 几何体改为「缓存 + 阈值重建 + 限频重建（90 ms）+ 及时 Dispose」，`PathGeometry` 无法原地复用（见第 7 节）；
   - 「积雪高度」死参数接回物理，改名「积雪深度」，默认 12 px。
 - 离线验证（不打扰桌面）：`D:\AgentWorkspaces\snow-fx-optimize-20261209\harness` 里的
-  `preview.exe` 用仓库物理渲染 PNG，可复现 default / drag / dragdown / resize 四个场景；
-- 小窗冒烟（`SNOW_TEST_SMALL=1`）：GPU 与 `SNOW_RENDERER=cpu` 两条路径都稳定运行，
-  `exstyle=0x082800A8`（含 `WS_EX_LAYERED`）保持不变。
+  `preview.exe` 用仓库物理 + **真实 CPU 渲染器**出 PNG，可复现 default / melt / drag / dragdown / resize / close；
+  `simcheck.exe` 跑 22 项 headless 量化验收（平滑/融化/抖落/账本）；
+  `ctrl-dev.ps1` 在 400×300 受控小窗里做 GPU / CPU 双路径截图对比；
+  `build-app.ps1` 把应用编译到独立目录（不覆盖被占用的 `dist\`）。
+- **v2.4 本轮**：
+  - 四层雪体（接触阴影 / 基线锚定渐变 / 双层轮廓高光 + 折射内线 / 确定性闪点），近景雪花从雪堆前面飘过；
+  - 分块几何缓存 + 局部坐标 + 逐帧脏块预算：窗口移动零重建，1080p `maxChunkAgeMs ≤33 ms`；
+  - 显示高度低通（速度与加速度双限，单帧 ≤0.25 DIP、二阶差分 ≤0.05 DIP）；
+  - 鼠标热场融化：静止 0.42 s 融穿 ~11 DIP 雪棱，20 DIP 外无融水；湿膜约 1~1.5 s 消退，带水滴；
+  - 抖落物理：摩擦携带 + 整桶世界坐标重排 + 越界团块 + 悬空间隙 + 上抛；账本误差 0.00%；
+    慢下沉 0 掉落，500 DIP/s 拖 0.5 s 掉雪 44%，2 DIP/帧抖动只掉 0.43%；
+  - CPU 回退路径同步（并修掉旧的灰底 `memset 0xE6` 与未预乘两个 bug）；
+  - 全屏 1920×1080 单屏实测 `frameAvgMs≈1.27`（v2.3 基线 0.93）、CPU≈12%、私有≈75 MB。
 
 ## 6. 待办（按优先级）
 
-1. **全屏验收本轮改动**（需要用户同意，见第 9 节）：跑 `dist\下雪特效.exe`（不带 `SNOW_TEST_SMALL`），
-   看：雪花有没有远近层次和飘摆、窗沿雪堆是不是起伏的雪堆、拖动窗口时雪是否被甩向反方向、
-   被别的窗口盖住的顶边是否没有积雪、多屏之间是否互不干扰。
-2. **合并到 master**：验收通过后 `git checkout master && git merge --ff-only feature/window-snow`，
-   重新 `build.ps1`，推送（记得走 Clash 代理）。
-3. **CPU 继续优化**（可选）：
-   - 非活动屏幕降帧（鼠标不在的屏 30fps）；
-   - 三屏合并为一次提交/减少 `Present` 次数；
-   - 雪片精灵可以再按尺寸分档，减少大图缩小的采样开销。
+1. **全屏主观验收 v2.4**（需要用户同意，见第 9 节）：跑 `dist\下雪特效.exe`（不带 `SNOW_TEST_SMALL`）：
+   雪体是否通透（贴窗栏处透、顶部实）、窗沿雪面有没有高光与闪点、鼠标停在雪堆上是否渐进融化并留湿痕、
+   拖动窗口时雪是否从尾部成团落下、慢慢下沉是否不掉雪；重点确认融化速度是否偏快（可调 `MeltRate` / `power` 上限）。
+2. **合并到 master**：验收通过后 `git checkout master && git merge --ff-only feature/fx-v24`，重新 `build.ps1`，推送（走 Clash 代理）。
+3. **性能与观感微调**（可选）：
+   - 三层 rim 描边约占 0.3 ms；如果全屏 `frameAvgMs` 超预算，可用 `SNOW_NORIM=1` 对比后减一层或只给雪棱画光晕；
+   - 主屏 1536×960@200% 尚未实测，按分块预算与 1080p 同级；
+   - 宽屏大面积融化时湿膜受 64 桶/帧上限约束，可提高上限或按块合并。
 4. 可选：安装包/开机自启脚本（当前只有便携 exe）。
 
 ## 7. 已知坑与证据（务必看）
@@ -141,24 +155,41 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 | 雪花边缘发白发灰、有硬边 | 精灵图按 `AlphaMode.Premultiplied` 创建，却写入了未预乘的 RGB | 生成像素时 RGB 也要乘 alpha（`CreateFlakeSprite`） |
 | 大屏上雪很稀（每屏只有零星几点） | 雪花数量是绝对值（默认 100），撒在 1536×960 DIP 上密度只有小窗的 1/30 | v2.2 改成**按面积缩放**：设置项读作「每百万平方 DIP 的片数」，实际片数 = `Quantity × 面积 / 1e6`（下限 80，上限 `MaxFlakes`） |
 | 托盘图标没有 | 受限会话里 `Shell_NotifyIcon` 返回 False（Access Denied） | 自动显示右下角控制条（预期行为） |
+| **v2.4 雪体整块发白、没有渐变** | CPU 路径按行往下走时深度分数用错了符号（`pos += lutStep` 应为 `pos -= lutStep`），整列都停在最厚的一档 | 已修 `SnowRenderer.FillColumns`；同一 bug 会让 GPU/CPU 观感差 ~20% |
+| **v2.4 窗口抖动 1 s 掉 18% 雪** | 世界坐标重排如果每帧做分数插值，会反复重采样、把雪“磨”掉 | 改为整桶平移 + 亚桶余量累计（`LedgeView.ShiftAccum`），抖动降到 0.4%，拖拽时越界质量仍以团块释放 |
+| **v2.4 窗角像漏水一样一直滴雪团** | 每次 `LedgeDeposit` 都会调 `RelaxLedge`，角部溢雪每帧释放 → 实测 100+ 团块/s | 角部改为累计到 3.0 再作为一个团块释放（`CornerPendingL/R`） |
+| **v2.4 融坑挖不深、中心 90% 融化 >1 s** | 松弛每帧把最多 0.4 DIP 回填进坑，融化速率不够就永远追不上 | 加 `RelaxStepMax=0.2` 限速 + `MeltRate` 提高；融坑只对湿区局部松弛 |
+| **v2.4 `maxChunkAgeMs=9999`** | 该统计字段跨帧累加、从不清零，把第一帧的“未建块”一直带在日志里 | `Render()` 每帧开头清零；真实 max chunk age 33 ms |
 | `git push` 连接被重置 | 本机直连 GitHub 不通 | 用本机 Clash 代理：先探测 `127.0.0.1` 上的 mixed-port（本次为 27827/27828），`git -c http.proxy=http://127.0.0.1:<port> push`；或用 GitHub API |
 
 ## 8. 验收清单（每轮改动后跑一遍）
 
 1. `build.ps1` 无错误无警告；
 2. 启动日志（`SNOW_DEBUG=1`）每块屏都有 `gpu overlay ... exstyle=0x082800A8`；
-3. 私有内存 ~70 MB 且 2 分钟内不持续增长；CPU 单核 20–30%；
+3. 私有内存 ~75 MB 且 2 分钟内不持续增长；CPU 单核 12–20%；
 4. 鼠标点击其他窗口正常（穿透），设置窗口可开、可应用；
 5. 深色背景上可见雪花与光晕；
 6. `SNOW_DEBUG` 日志中 `caps ledges` 行：普通窗口 `withSnow>0`，最大化窗口不计入；
+   同一行的 `maxChunkAgeMs ≤50`、`error`（团块账本）≤2%；
 7. 拖动普通窗口后雪散落、随后在新位置继续堆积；
-8. **离线复现**（不需要占用桌面）：
+8. **headless 量化验收**（无需窗口，先在任务目录跑）：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File D:\AgentWorkspaces\snow-fx-optimize-20261209\harness\build-simcheck.ps1
+   & D:\AgentWorkspaces\snow-fx-optimize-20261209\harness\simcheck.exe   # 期望 ALL CHECKS PASSED
+   ```
+9. **离线复现**（不需要占用桌面）：
    ```powershell
    powershell -ExecutionPolicy Bypass -File D:\AgentWorkspaces\snow-fx-optimize-20261209\harness\build-preview.ps1
    & D:\AgentWorkspaces\snow-fx-optimize-20261209\harness\preview.exe <outDir> 1200 default
-   & D:\AgentWorkspaces\snow-fx-optimize-20261209\harness\preview.exe <outDir> 480 drag
+   & D:\AgentWorkspaces\snow-fx-optimize-20261209\harness\preview.exe <outDir> 720 melt
    ```
-   看 PNG：雪棱应是起伏的雪堆；drag 场景拖动后雪应被甩到窗口左侧。
+   看 PNG：雪棱应是“亮边 + 下方渐变透明”的雪堆；melt 后光标位置应出现融坑与蓝色湿痕；
+   `PREVIEW_GRAY=1` 可把背景换成中性灰，方便判断透明度。
+10. **受控小窗实机**（400×300，约 10 s）：
+    ```powershell
+    powershell -ExecutionPolicy Bypass -File D:\AgentWorkspaces\snow-fx-optimize-20261209\harness\ctrl-dev.ps1 -Seconds 10 -Seed 12345
+    ```
+    `SNOW_TEST_RENDERER=cpu` 再跑一次，对比同种子下 GPU / CPU 的截图；两者在同一列上的像素应基本一致。
 
 ## 9. 对用户环境的约束（第一原则）
 

@@ -60,6 +60,8 @@ namespace SnowEffect
         [DllImport("user32.dll")]
         private static extern bool EnumWindows(EnumProc callback, IntPtr lParam);
         [DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr hWnd);
+        [DllImport("user32.dll")]
         private static extern bool IsWindowVisible(IntPtr hWnd);
         [DllImport("user32.dll")]
         private static extern bool IsIconic(IntPtr hWnd);
@@ -253,6 +255,32 @@ namespace SnowEffect
             WindowEdge edge;
             if (previous.TryGetValue(hwnd, out edge)) return edge;
             return null;
+        }
+
+        /// <summary>
+        /// Reads the real geometry of one window in physical pixels. The overlays poll this
+        /// every frame so the snow sees the actual per-frame movement of the window, not the
+        /// displacement since the last (much slower) z-order refresh. Returns false when the
+        /// window is gone or cannot be measured, which the caller treats as "it disappeared".
+        /// </summary>
+        public bool TryGetBounds(IntPtr hwnd, out int left, out int top, out int right, out int bottom)
+        {
+            left = top = right = bottom = 0;
+            if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return false;
+            if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return false;
+
+            RECT rect;
+            if (DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out rect, Marshal.SizeOf(typeof(RECT))) != 0)
+            {
+                if (!GetWindowRect(hwnd, out rect)) return false;
+            }
+            if (rect.Right <= rect.Left || rect.Bottom <= rect.Top) return false;
+
+            left = rect.Left;
+            top = rect.Top;
+            right = rect.Right;
+            bottom = rect.Bottom;
+            return true;
         }
 
         /// <summary>Remembers the current geometry so the next refresh can detect movement.</summary>

@@ -70,6 +70,15 @@ namespace SnowEffect
             get { return Environment.GetEnvironmentVariable("SNOW_TEST_SMALL") == "1"; }
         }
 
+        /// <summary>Optional fixed sim seed (SNOW_SEED) so two renderer runs can be compared.</summary>
+        private static int ReadSeed()
+        {
+            string value = Environment.GetEnvironmentVariable("SNOW_SEED");
+            int seed;
+            if (!string.IsNullOrEmpty(value) && int.TryParse(value, out seed)) return seed;
+            return Environment.TickCount;
+        }
+
         private static uint GetSystemDpi()
         {
             uint dpi = 96;
@@ -225,7 +234,7 @@ namespace SnowEffect
             {
                 try
                 {
-                    int gpuSeed = Environment.TickCount;
+                    int gpuSeed = ReadSeed();
                     foreach (MonitorInfo m in monitors)
                     {
                         DebugLog.Write("gpu monitor bounds=" + m.Bounds + " dpi=" + m.Dpi + " systemDpi=" + systemDpi);
@@ -241,7 +250,7 @@ namespace SnowEffect
                 }
             }
 
-            int seed = Environment.TickCount;
+            int seed = ReadSeed();
             foreach (MonitorInfo m in monitors)
             {
                 try

@@ -2,10 +2,12 @@
 
 一个 Windows 桌面下雪特效应用：全屏透明、鼠标穿透、每块显示器独立飘雪，底部逐渐积雪，鼠标划过会带起风和清除积雪。
 
-> **v2.0 起改为原生实现，v2.1 起改用 GPU 渲染，v2.2 重写雪花与积雪的物理与绘制。**
+> **v2.0 起改为原生实现，v2.1 起改用 GPU 渲染，v2.2 重写雪花与积雪的物理与绘制，v2.4 重做雪体的通透感、鼠标融化与抖落物理。**
 > 原 Electron 版已移除（历史提交中仍可查看）。
 > v2.2 起不再追求与 v1.0 的逐行一致，而是把「看起来像雪」这件事做好：
 > 雪花有远近层次、会飘摆，窗沿积雪是松软的雪堆而不是一条白杠，拖动窗口会把雪抖落。
+> v2.4 起雪体是**四层**（接触阴影 / 基线渐变雪体 / 双层轮廓高光 / 确定性闪点），
+> 鼠标不再硬清雪而是作为**热源**渐进融化（留湿膜与水滴），窗沿雪被拖动时按摩擦+惯性以**团块**抖落并守恒质量。
 
 ## 当前实现：Direct3D + Direct2D + DirectComposition
 
@@ -62,6 +64,20 @@
 
 设置项：雪花大小 / **雪花密度** / 下落速度 / **积雪深度** / 积雪累计速度。
 
+## v2.4：通透、平滑、融化、抖落
+
+- **晶莹透彻**：雪体不再是 `#EBF2FF` 的单色块，而是四层合成 ——
+  L0 窗沿下方的竖向渐变接触阴影；L1 **锚定基线**的雪体渐变（贴基线处 alpha 0.46 透出背景，越厚越实，厚顶 0.95）；
+  L2 沿雪面的开放路径三层描边（外沿亮线 / 光晕 / 下移 1.7 DIP 的折射内线）；L3 锚点由哈希决定、按 `sin^6` 闪烁的十字星闪点。
+  远景/近景雪花分两遍绘制，近景雪花从雪堆前面飘过。
+- **平滑**：物理高度与显示高度分离（`*Vis`，τ=0.09 s 低通 + 速度/加速度上限）；几何改为**分块缓存 + 局部坐标 + 逐帧脏块重建**，
+  窗口移动只改变换矩阵、不重建；沉积核加宽 + 软饱和，长满后是渐近平台而不是平顶直线。
+- **鼠标融化**：光标是热场（静止 0.15、移动最高 0.22 的热量功率），热度指数衰减，雪按 `MeltRate×heat` 连续降低；
+  融出的水变成湿膜（约 1~1.5 s 消退）并偶尔溅出水滴；湿雪休止角临时降低，融坑圆润、不会留矩形缺口。
+- **抖落物理**：窗沿雪有惯性、有摩擦 —— 窗口移动时雪以整桶世界坐标滞后重排，越出窗沿的尾缘质量以**团块**原位释放；
+  窗口慢慢下沉时雪跟着走（一粒不掉），快速下坠才分离；窗口上扬会甩雪；缩放按世界坐标重排、关闭时整条雪棱分组塌落。
+  账本 `ShedReleased = ShedLanded + ShedLost + 在途` 误差实测 0.00%。
+
 ## 运行
 
 - 系统要求：Windows 10 1703+ / Windows 11，支持 Direct3D 11 的显卡（几乎全部机型）
@@ -108,15 +124,16 @@ lib/                  SharpDX 托管 DLL（GPU 绑定，构建时复制到 dist�
 src/Native.cs         Win32 P/Invoke（窗口、分层窗口、显示器）
 src/NativeMore.cs     Win32 P/Invoke（消息循环、托盘、设置窗口相关）
 src/IOverlay.cs       叠层接口 + 共享窗口类
-src/GpuContext.cs     D3D11 / Direct2D / DirectComposition 共享设备
-src/GpuOverlayWindow.cs  GPU 渲染的每屏叠层（雪花精灵、积雪路径、窗沿雪棱）
-src/LedgeManager.cs   每屏各自的窗沿积雪：移动/缩放/关闭检测与抖落粒子
+src/GpuContext.cs     D3D11 / Direct2D / DirectComposition 共享设备 + 雪体/阴影/高光/湿膜共享画刷
+src/GpuOverlayWindow.cs  GPU 渲染的每屏叠层（四层雪体、闪点、湿膜、团块、水滴、远近雪花分层）
+src/SnowSurfaceCache.cs 分块几何缓存（body + rim、局部坐标、脏块判定、每帧重建预算）
+src/LedgeManager.cs   每屏各自的窗沿积雪：每帧轮询真实窗口矩形、把位移交给 LedgeSlide
 src/WindowTracker.cs  可见窗口枚举、z 序与遮挡（只报几何，不存积雪状态）
-src/SnowProfile.cs    积雪轮廓构建（GPU 绘制与离线预览共用同一套几何）
+src/SnowProfile.cs    积雪轮廓构建 + SnowLook（调色板/渐变停点/CPU 深度表/沉积核/融化核）
 src/OverlayWindow.cs  软件回退：分层窗口叠层
 src/DibPool.cs        回退路径的共享 DIB 池
-src/SnowEngine.cs     雪花/风力/落地粒子/地面与窗沿积雪模拟
-src/SnowRenderer.cs   软件光栅化（回退路径）
+src/SnowEngine.cs     雪花/风/融化热场/地面与窗沿积雪/团块与质量账本
+src/SnowRenderer.cs   软件光栅化（回退路径，与 GPU 共用 SnowLook）
 src/SettingsWindow.cs 原生设置窗口（GDI+ 自绘）
 src/NativeTrayIcon.cs 原生托盘图标与菜单
 src/ControlWindow.cs  通知区域不可用时的浮动控制条
@@ -126,8 +143,10 @@ src/DebugLog.cs       可选调试日志（SNOW_DEBUG=1 开启详细日志）
 
 ## 备注
 
-- 「积雪深度」滑杆（默认 12 px）限制雪能堆多高：窗沿雪堆的上限就是它，地面雪堆的上限是它的 2.5 倍。
+- 「积雪深度」滑杆（默认 12 px）限制雪能堆多高：窗沿雪堆的上限就是它，地面雪堆的上限是它的 4 倍（并且不超过屏高的 18%）。
   原版把这个值放在设置里却从未参与计算（`index.html` 里的 `accumulation` 同样是死参数），v2.2 把它接回了物理。
-- 调试：设置环境变量 `SNOW_DEBUG=1` 可在 exe 所在目录生成 `snow-effect.log` 详细日志。
-- 强制软件渲染：`SNOW_RENDERER=cpu`。
+- 调试：设置环境变量 `SNOW_DEBUG=1` 可在 exe 所在目录生成 `snow-effect.log` 详细日志
+  （每 120 帧一行：`simMs / renderMs / frameAvgMs / chunks / maxChunkAgeMs / 团块账本`）。
+- 强制软件渲染：`SNOW_RENDERER=cpu`；`SNOW_SEED=<n>` 固定随机种子，便于对比 GPU / CPU 两条路径。
+- 单独关掉 v2.4 的几层做性能对比：`SNOW_NOGLINT=1`、`SNOW_NOWET=1`、`SNOW_NORIM=1`。
 - 兼容性：Per-Monitor V2 DPI 感知；混合 DPI 多屏会为每块屏幕选择正确的渲染尺寸。

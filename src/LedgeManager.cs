@@ -6,9 +6,9 @@ namespace SnowEffect
 {
     /// <summary>
     /// Keeps the snow that sits on the top edges of the windows in sync with what the windows
-    /// actually do: it creates a pile for every new window, keeps the pile in place when the
-    /// window is resized, shakes the snow off when the window is dragged and drops it when the
-    /// window disappears.
+    /// actually do. Window geometry is polled every frame (DWM extended frame bounds) so the
+    /// pile sees the real per-frame velocity instead of an eight-frame displacement; the slower
+    /// tracker still owns z-order, occlusion and the "can this window hold snow" decision.
     ///
     /// Every overlay owns one manager, because the snow of a window is stored in the coordinate
     /// system of the screen it is drawn on. A window that spans two monitors with a different
@@ -21,15 +21,15 @@ namespace SnowEffect
         {
             public readonly LedgeView View = new LedgeView();
 
-            /// <summary>Movement that has not been shaken off yet (DIP).</summary>
-            public double AccumDx, AccumDy;
-
             /// <summary>False until the window has been seen once.</summary>
             public bool Known;
 
             /// <summary>Set while the window is still on this screen.</summary>
             public bool Seen;
         }
+
+        /// <summary>Upper bound of DWM geometry polls per overlay and frame.</summary>
+        public const int MaxPolledWindows = 32;
 
         private readonly WindowTracker tracker;
         private readonly SnowEngine engine;
@@ -38,7 +38,6 @@ namespace SnowEffect
         private readonly Dictionary<IntPtr, LedgeState> ledges = new Dictionary<IntPtr, LedgeState>();
         private readonly List<IntPtr> dead = new List<IntPtr>();
         private readonly List<double> spanScratch = new List<double>();
-        private int trackerVersion = -1;
 
         public LedgeManager(WindowTracker tracker, SnowEngine engine, Rectangle physicalBounds, double scale)
         {
@@ -52,15 +51,12 @@ namespace SnowEffect
         public Dictionary<IntPtr, LedgeState> Ledges { get { return ledges; } }
 
         /// <summary>
-        /// Brings the tracked window edges into this screen's coordinate space and reacts to
-        /// what the windows did since the last refresh.
+        /// Brings the tracked window edges into this screen's coordinate space, polls their real
+        /// geometry and hands the per-frame movement to the snow physics.
         /// </summary>
         public void Sync()
         {
             if (tracker == null || engine == null) return;
-
-            bool refreshed = tracker.Version != trackerVersion;
-            if (refreshed) trackerVersion = tracker.Version;
 
             List<WindowEdge> windows = tracker.Windows;
             List<LedgeView> engineLedges = engine.Ledges;
@@ -70,12 +66,27 @@ namespace SnowEffect
             // recognised as gone, otherwise its pile would hang in the air forever.
             foreach (KeyValuePair<IntPtr, LedgeState> pair in ledges) pair.Value.Seen = false;
 
+            int polled = 0;
             for (int i = 0; i < windows.Count; i++)
             {
                 WindowEdge edge = windows[i];
                 if (!edge.Collectable) continue;
-                if (edge.Right <= bounds.Left || edge.Left >= bounds.Right) continue;
-                if (edge.Top < bounds.Top || edge.Top > bounds.Bottom) continue;
+
+                int l = edge.Left, t = edge.Top, r = edge.Right, b = edge.Bottom;
+                if (polled < MaxPolledWindows && tracker.TryGetBounds(edge.Hwnd, out l, out t, out r, out b))
+                {
+                    polled++;
+                }
+                else
+                {
+                    l = edge.Left;
+                    t = edge.Top;
+                    r = edge.Right;
+                    b = edge.Bottom;
+                }
+
+                if (r <= bounds.Left || l >= bounds.Right) continue;
+                if (t < bounds.Top || t > bounds.Bottom) continue;
 
                 LedgeState state;
                 if (!ledges.TryGetValue(edge.Hwnd, out state))
@@ -85,9 +96,9 @@ namespace SnowEffect
                 }
                 state.Seen = true;
 
-                double left = (Math.Max(edge.Left, bounds.Left) - bounds.X) / scale;
-                double right = (Math.Min(edge.Right, bounds.Right) - bounds.X) / scale;
-                double top = (edge.Top - bounds.Y) / scale;
+                double left = (Math.Max(l, bounds.Left) - bounds.X) / scale;
+                double right = (Math.Min(r, bounds.Right) - bounds.X) / scale;
+                double top = (t - bounds.Y) / scale;
 
                 if (!state.Known)
                 {
@@ -96,39 +107,32 @@ namespace SnowEffect
                     state.View.Right = right;
                     state.View.Top = top;
                     SnowEngine.EnsureBuckets(state.View, BucketCount(left, right));
+                    state.View.Vis = (double[])state.View.Heights.Clone();
+                    UpdateSpans(state.View, edge);
+                    engineLedges.Add(state.View);
+                    continue;
+                }
+
+                double oldLeft = state.View.Left;
+                double oldTop = state.View.Top;
+                bool resized = Math.Abs((right - left) - (state.View.Right - state.View.Left)) > 0.5;
+                if (resized)
+                {
+                    // The window got wider or narrower: the snow keeps its place in the world,
+                    // so it slides out of the window and drops off the edge.
+                    engine.LedgeReflow(state.View, left, right);
                 }
                 else
                 {
-                    double dx = left - state.View.Left;
-                    double dy = top - state.View.Top;
-
-                    if (Math.Abs((right - left) - (state.View.Right - state.View.Left)) > 0.5)
-                    {
-                        // The window got wider or narrower: the snow keeps its place in the
-                        // world, so it slides out of the window and drops off the edge.
-                        engine.LedgeReflow(state.View, left, right);
-                    }
-                    else
-                    {
-                        state.View.Left = left;
-                        state.View.Right = right;
-                    }
-                    state.View.Top = top;
-
-                    if (refreshed)
-                    {
-                        state.AccumDx += dx;
-                        state.AccumDy += dy;
-
-                        double travel = Math.Sqrt(state.AccumDx * state.AccumDx + state.AccumDy * state.AccumDy);
-                        if (travel > 3.0)
-                        {
-                            engine.LedgeShed(state.View, state.AccumDx, state.AccumDy);
-                            state.AccumDx = 0;
-                            state.AccumDy = 0;
-                        }
-                    }
+                    state.View.Left = left;
+                    state.View.Right = right;
                 }
+
+                double dx = resized ? 0.0 : left - oldLeft;
+                double dy = top - oldTop;
+                state.View.Top = top;
+
+                engine.LedgeSlide(state.View, dx, dy, SnowLook.FrameDt);
 
                 UpdateSpans(state.View, edge);
                 engineLedges.Add(state.View);
