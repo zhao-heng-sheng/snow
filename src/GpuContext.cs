@@ -16,6 +16,14 @@ namespace SnowEffect
     /// </summary>
     public sealed class GpuContext : IDisposable
     {
+        /// <summary>
+        /// The colour of the snow: #EBF2FF. Pure white disappears on a light background,
+        /// a slightly cool tint reads as snow on a dark one and stays visible on a light one.
+        /// </summary>
+        public const float SnowColorR = 0.92f;
+        public const float SnowColorG = 0.95f;
+        public const float SnowColorB = 1.0f;
+
         public D3D11.Device D3d;
         public DXGI.Device Dxgi;
         public DXGI.Factory2 Factory;
@@ -77,7 +85,9 @@ namespace SnowEffect
             D2dFactory = new D2D1.Factory1();
             D2dDevice = new D2D1.Device(D2dFactory, Dxgi);
             Context = new D2D1.DeviceContext(D2dDevice, D2D1.DeviceContextOptions.None);
-            Brush = new D2D1.SolidColorBrush(Context, new Color4(1f, 1f, 1f, 1f));
+            // Snow is not pure white: a slightly cool tint still reads as snow on a dark
+            // background, but unlike pure white it stays visible on a light one.
+            Brush = new D2D1.SolidColorBrush(Context, new Color4(SnowColorR, SnowColorG, SnowColorB, 1f));
             Brush.Opacity = 0.9f;
         }
 

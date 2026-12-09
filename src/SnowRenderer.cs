@@ -21,6 +21,14 @@ namespace SnowEffect
 
         private const int SnowAlpha = 230; // 0.9 * 255
 
+        /// <summary>
+        /// The colour of the snow: #EBF2FF, the same tint the GPU path uses. Pure white
+        /// disappears on a light background.
+        /// </summary>
+        private const int SnowColorB = 255;
+        private const int SnowColorG = 242;
+        private const int SnowColorR = 235;
+
         [DllImport("msvcrt.dll", EntryPoint = "memset")]
         private static extern IntPtr memset(IntPtr dest, int c, IntPtr count);
 
@@ -78,6 +86,12 @@ namespace SnowEffect
             Native.ZeroMemory(bits, new IntPtr((long)Width * Height * 4));
         }
 
+        /// <summary>Packs a snow pixel with the given alpha.</summary>
+        private static int SnowPixel(int alpha)
+        {
+            return unchecked((alpha << 24) | (SnowColorR << 16) | (SnowColorG << 8) | SnowColorB);
+        }
+
         /// <summary>
         /// Draws one soft blob. The falloff matches the sprite the GPU renderer uses, so both
         /// paths look the same.
@@ -85,7 +99,7 @@ namespace SnowEffect
         private void DrawDisc(double cx, double cy, double r, int alpha)
         {
             if (r <= 0.05 || alpha <= 0) return;
-            double outer = r * 1.6;
+            double outer = r;
             int x0 = (int)Math.Floor(cx - outer);
             int x1 = (int)Math.Ceiling(cx + outer);
             int y0 = (int)Math.Floor(cy - outer);
@@ -109,8 +123,18 @@ namespace SnowEffect
                     double dx = x + 0.5 - cx;
                     double dSq = dx * dx + dySq;
                     if (dSq > outerSq) continue;
-                    double d = Math.Sqrt(dSq) / outer;
-                    double falloff = d * d > 12.0 ? 0.0 : Math.Exp(-d * d * 2.56);
+                    double t = Math.Sqrt(dSq) / outer;
+
+                    // Solid core out to 45% of the radius, then a smooth fade to nothing.
+                    double falloff;
+                    if (t <= 0.45) falloff = 1.0;
+                    else if (t >= 1.0) falloff = 0.0;
+                    else
+                    {
+                        double s = (t - 0.45) / 0.55;
+                        falloff = 1.0 - (s * s * (3.0 - 2.0 * s));
+                    }
+
                     int a = (int)(alpha * falloff);
                     if (a <= 0) continue;
                     int off = rowOff + x;
@@ -119,7 +143,7 @@ namespace SnowEffect
                     int oa = (old >> 24) & 255;
                     int na = a + (oa * inv + 127) / 255;
                     if (na > 255) na = 255;
-                    buf[off] = (na << 24) | (na << 16) | (na << 8) | na;
+                    buf[off] = SnowPixel(na);
                 }
             }
         }
@@ -178,7 +202,7 @@ namespace SnowEffect
                         int oa = (old >> 24) & 255;
                         int na = a + (oa * inv + 127) / 255;
                         if (na > 255) na = 255;
-                        buf[off] = (na << 24) | (na << 16) | (na << 8) | na;
+                        buf[off] = SnowPixel(na);
                     }
                 }
 
@@ -188,7 +212,7 @@ namespace SnowEffect
                 int off2 = startRow * Width + x;
                 for (int row = startRow; row < endRow; row++, off2 += Width)
                 {
-                    buf[off2] = unchecked((int)0xE6E6E6E6);
+                    buf[off2] = SnowPixel(SnowAlpha);
                 }
             }
 
@@ -273,7 +297,7 @@ namespace SnowEffect
                         int oa = (old >> 24) & 255;
                         int na = a + (oa * inv + 127) / 255;
                         if (na > 255) na = 255;
-                        buf[off] = (na << 24) | (na << 16) | (na << 8) | na;
+                        buf[off] = SnowPixel(na);
                     }
                 }
 
@@ -281,7 +305,7 @@ namespace SnowEffect
                 int off2 = startRow * Width + x;
                 for (int row = startRow; row < bottom; row++, off2 += Width)
                 {
-                    buf[off2] = unchecked((int)0xE6E6E6E6);
+                    buf[off2] = SnowPixel(SnowAlpha);
                 }
             }
         }

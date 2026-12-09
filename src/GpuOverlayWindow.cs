@@ -212,15 +212,18 @@ namespace SnowEffect
                 if (f.R <= 0.05) continue;
 
                 // Far flakes are dimmer and smaller, near ones are brighter: that is what
-                // turns a flat sheet of dots into a field with depth.
-                float alpha = (float)(0.30 + 0.60 * f.Depth);
+                // turns a flat sheet of dots into a field with depth. The floor is high enough
+                // that a distant flake is still visible on a light background.
+                float alpha = (float)(0.38 + 0.55 * f.Depth);
                 float glint = (float)(0.5 + 0.5 * Math.Sin(f.Twinkle));
                 alpha *= 0.84f + 0.32f * glint * (float)f.Depth;
                 if (alpha <= 0.02f) continue;
 
                 float r = (float)f.R;
+                // RawRectangleF is a Win32 RECT: left, top, right, bottom. Passing the size
+                // instead of the far corner would stretch every flake across the screen.
                 ctx.DrawBitmap(flakeSprite,
-                    new RawRectangleF((float)f.X - r, (float)f.Y - r, r * 2f, r * 2f),
+                    new RawRectangleF((float)f.X - r, (float)f.Y - r, (float)f.X + r, (float)f.Y + r),
                     alpha, D2D1.BitmapInterpolationMode.Linear);
             }
         }
@@ -237,7 +240,7 @@ namespace SnowEffect
                 if (alpha <= 0.02f) continue;
                 float r = (float)p.R;
                 ctx.DrawBitmap(flakeSprite,
-                    new RawRectangleF((float)p.X - r, (float)p.Y - r, r * 2f, r * 2f),
+                    new RawRectangleF((float)p.X - r, (float)p.Y - r, (float)p.X + r, (float)p.Y + r),
                     alpha, D2D1.BitmapInterpolationMode.Linear);
             }
         }
@@ -470,8 +473,8 @@ namespace SnowEffect
         }
 
         /// <summary>
-        /// Builds the sprite every snowflake is drawn with: a soft white blob that fades out
-        /// towards the edge. The pixels are generated here, so the falloff is exactly what the
+        /// Builds the sprite every snowflake is drawn with: a soft blob with a solid core and
+        /// a feathered edge. The pixels are generated here, so the falloff is exactly what the
         /// physics asks for and no gradient brush is needed.
         /// </summary>
         private void CreateFlakeSprite()
@@ -481,23 +484,42 @@ namespace SnowEffect
             {
                 byte[] pixels = new byte[size * size * 4];
                 double center = size / 2.0;
-                double sigma = size / 3.2;
+                double radius = size / 2.0;
+                byte r = (byte)(GpuContext.SnowColorR * 255.0);
+                byte g = (byte)(GpuContext.SnowColorG * 255.0);
+                byte b = (byte)(GpuContext.SnowColorB * 255.0);
+
                 for (int y = 0; y < size; y++)
                 {
                     for (int x = 0; x < size; x++)
                     {
                         double dx = x + 0.5 - center;
                         double dy = y + 0.5 - center;
-                        double d2 = (dx * dx + dy * dy) / (sigma * sigma);
-                        double falloff = d2 > 12.0 ? 0.0 : Math.Exp(-d2 * 1.6);
-                        int alpha = (int)(falloff * 255.0 + 0.5);
-                        if (alpha < 0) alpha = 0;
-                        if (alpha > 255) alpha = 255;
+                        double t = Math.Sqrt(dx * dx + dy * dy) / radius;
+
+                        // Solid core out to 45% of the radius, then a smooth fade to nothing.
+                        // A plain gaussian would make the flake look smaller and dimmer than
+                        // the radius the physics asks for.
+                        double alpha;
+                        if (t <= 0.45) alpha = 1.0;
+                        else if (t >= 1.0) alpha = 0.0;
+                        else
+                        {
+                            double s = (t - 0.45) / 0.55;
+                            alpha = 1.0 - (s * s * (3.0 - 2.0 * s));
+                        }
+
+                        int a = (int)(alpha * 255.0 + 0.5);
+                        if (a < 0) a = 0;
+                        if (a > 255) a = 255;
                         int off = (y * size + x) * 4;
-                        pixels[off] = (byte)alpha;      // B
-                        pixels[off + 1] = (byte)alpha;  // G
-                        pixels[off + 2] = (byte)alpha;  // R
-                        pixels[off + 3] = (byte)alpha;  // A (premultiplied white)
+                        // The bitmap is premultiplied, so the colour has to be scaled by the
+                        // alpha as well. Without this the feathered edge is read as a fully
+                        // opaque white rim instead of a soft fade.
+                        pixels[off] = (byte)(b * alpha);      // B
+                        pixels[off + 1] = (byte)(g * alpha);  // G
+                        pixels[off + 2] = (byte)(r * alpha);  // R
+                        pixels[off + 3] = (byte)a;            // A
                     }
                 }
 
