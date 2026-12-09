@@ -163,7 +163,7 @@ namespace SnowEffect
 
             // Interpolate the top boundary for every column.
             int k = 0;
-            double minTop = Height;
+            double maxTop = 0;
             for (int x = 0; x < Width; x++)
             {
                 while (k < sampleCount - 2 && samplesX[k + 1] <= x) k++;
@@ -174,14 +174,16 @@ namespace SnowEffect
                 if (y < 0) y = 0;
                 if (y > Height) y = Height;
                 top[x] = y;
-                if (y < minTop) minTop = y;
+                if (y > maxTop) maxTop = y;
             }
 
             int* buf = (int*)bits;
 
-            // Rows fully inside the snow (below the highest point of the surface) are a plain run.
-            int fullStartRow = (int)Math.Ceiling(minTop);
-            if (fullStartRow < 0) fullStartRow = 0;
+            // Every row below the lowest point of the surface is completely covered by snow;
+            // rows above it are filled column by column so the wavy top edge is preserved.
+            int flatStartRow = (int)Math.Ceiling(maxTop);
+            if (flatStartRow < 0) flatStartRow = 0;
+            if (flatStartRow > Height) flatStartRow = Height;
 
             // Wavy band: per-column fill until the flat region begins.
             for (int x = 0; x < Width; x++)
@@ -209,7 +211,7 @@ namespace SnowEffect
                 }
 
                 int startRow = yTop + 1;
-                int endRow = fullStartRow; // exclusive: rows below this are filled row-wise
+                int endRow = flatStartRow; // exclusive: rows below this are filled row-wise
                 if (endRow > Height) endRow = Height;
                 int off2 = startRow * Width + x;
                 for (int row = startRow; row < endRow; row++, off2 += Width)
@@ -219,11 +221,11 @@ namespace SnowEffect
             }
 
             // Flat region rows.
-            if (fullStartRow < Height)
+            if (flatStartRow < Height)
             {
                 int rowBytes = Width * 4;
-                byte* p = (byte*)bits + (long)fullStartRow * Width * 4;
-                int rowsLeft = Height - fullStartRow;
+                byte* p = (byte*)bits + (long)flatStartRow * Width * 4;
+                int rowsLeft = Height - flatStartRow;
                 long total = (long)rowsLeft * rowBytes;
                 FillBytes((IntPtr)p, 0xE6, total);
             }
