@@ -121,6 +121,7 @@ app.manifest          PerMonitorV2 DPI / asInvoker
 snow.ico              托盘 & exe 图标
 snow.png              原图标源文件
 lib/                  SharpDX 托管 DLL（GPU 绑定，构建时复制到 dist）
+docs/v2.4-implementation.md  v2.4 实施与验收记录（参数、量化验收、与设计文档的偏差、后续清单）
 src/Native.cs         Win32 P/Invoke（窗口、分层窗口、显示器）
 src/NativeMore.cs     Win32 P/Invoke（消息循环、托盘、设置窗口相关）
 src/IOverlay.cs       叠层接口 + 共享窗口类
