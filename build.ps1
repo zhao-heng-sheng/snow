@@ -17,7 +17,12 @@ New-Item -ItemType Directory -Force $dist | Out-Null
 $sources = @(Get-ChildItem (Join-Path $root 'src') -Filter *.cs | ForEach-Object { $_.FullName })
 if ($sources.Count -eq 0) { throw 'No source files found under src\ .' }
 
-$exePath = Join-Path $dist '下雪特效.exe'
+# The executable is named in Chinese. Windows PowerShell reads .ps1 files as the system ANSI
+# code page unless they carry a UTF-8 BOM, so a literal here would be mangled into garbage on
+# a non-UTF-8 system. Spelling the name out as code points keeps the script pure ASCII and
+# produces the same file name everywhere.
+$exeName = (-join @([char]0x4E0B, [char]0x96EA, [char]0x7279, [char]0x6548)) + '.exe'
+$exePath = Join-Path $dist $exeName
 $iconPath = Join-Path $root 'snow.ico'
 $manifestPath = Join-Path $root 'app.manifest'
 
