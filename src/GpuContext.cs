@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using SharpDX;
+using SharpDX.Mathematics.Interop;
 using D3D11 = SharpDX.Direct3D11;
 using DXGI = SharpDX.DXGI;
 using D2D1 = SharpDX.Direct2D1;
@@ -78,6 +79,46 @@ namespace SnowEffect
             Context = new D2D1.DeviceContext(D2dDevice, D2D1.DeviceContextOptions.None);
             Brush = new D2D1.SolidColorBrush(Context, new Color4(1f, 1f, 1f, 1f));
             Brush.Opacity = 0.9f;
+        }
+
+        /// <summary>Soft round snowflake sprite: solid core with a smooth halo.</summary>
+        private static D2D1.Bitmap1 CreateFlakeSprite(D2D1.DeviceContext ctx)
+        {
+            const int size = 64;
+            int[] pixels = new int[size * size];
+            double half = size / 2.0;
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    double dx = x + 0.5 - half;
+                    double dy = y + 0.5 - half;
+                    double d = Math.Sqrt(dx * dx + dy * dy) / half;
+                    double a;
+                    if (d <= 0.40) a = 1.0;
+                    else if (d >= 1.0) a = 0.0;
+                    else a = Math.Pow((1.0 - d) / 0.60, 1.8);
+                    int alpha = (int)(a * 230);
+                    pixels[y * size + x] = (alpha << 24) | (alpha << 16) | (alpha << 8) | alpha;
+                }
+            }
+
+            D2D1.BitmapProperties1 props = new D2D1.BitmapProperties1();
+            props.PixelFormat = new D2D1.PixelFormat(DXGI.Format.B8G8R8A8_UNorm, D2D1.AlphaMode.Premultiplied);
+            props.DpiX = 96;
+            props.DpiY = 96;
+            props.BitmapOptions = D2D1.BitmapOptions.None;
+            D2D1.Bitmap1 bitmap = new D2D1.Bitmap1(ctx, new Size2(size, size), props);
+            GCHandle handle = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+            try
+            {
+                bitmap.CopyFromMemory(handle.AddrOfPinnedObject(), size * 4, new RawRectangle(0, 0, size, size));
+            }
+            finally
+            {
+                handle.Free();
+            }
+            return bitmap;
         }
 
         public DXGI.SwapChain1 CreateSwapChain(int width, int height)

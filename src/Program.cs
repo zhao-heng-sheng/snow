@@ -25,6 +25,7 @@ namespace SnowEffect
         private TrayIcon tray;
         private SettingsWindow settingsWindow;
         private ControlWindow controlWindow;
+        private WindowTracker windowTracker;
         private string lastMonitorSignature = "";
         private int frames;
         private readonly Stopwatch frameWatch = new Stopwatch();
@@ -40,6 +41,7 @@ namespace SnowEffect
         public void Start()
         {
             systemDpi = GetSystemDpi();
+            windowTracker = new WindowTracker();
             if (!TestSmallWindow)
             {
                 tray = new TrayIcon(OpenSettings, ExitApp);
@@ -120,6 +122,8 @@ namespace SnowEffect
             frames++;
             Native.POINT pt;
             if (!Native.GetCursorPos(out pt)) pt = new Native.POINT(-1, -1);
+
+            if (windowTracker != null && frames % 8 == 1) windowTracker.Refresh();
 
             frameWatch.Reset();
             frameWatch.Start();
@@ -207,7 +211,7 @@ namespace SnowEffect
                     foreach (MonitorInfo m in monitors)
                     {
                         DebugLog.Write("gpu monitor bounds=" + m.Bounds + " dpi=" + m.Dpi + " systemDpi=" + systemDpi);
-                        overlays.Add(new GpuOverlayWindow(gpu, m.Bounds, m.Dpi, systemDpi, settings, gpuSeed++));
+                        overlays.Add(new GpuOverlayWindow(gpu, windowTracker, m.Bounds, m.Dpi, systemDpi, settings, gpuSeed++));
                     }
                     lastMonitorSignature = Signature(monitors);
                     return;

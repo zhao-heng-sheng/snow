@@ -39,6 +39,15 @@ namespace SnowEffect
         public double X, Y, VX, VY, R, Life;
     }
 
+    /// <summary>A window top edge that snow can pile up on, expressed in the overlay's DIP space.</summary>
+    public sealed class LedgeView
+    {
+        public SnowLedge Source;
+        public double Left;
+        public double Right;
+        public double Top;
+    }
+
     public class SnowEngine
     {
         public const double SPACING = 5.0;
@@ -50,6 +59,7 @@ namespace SnowEffect
         public SnowSettings Settings;
         public readonly List<Flake> Flakes = new List<Flake>();
         public readonly List<Particle> Particles = new List<Particle>();
+        public readonly List<LedgeView> Ledges = new List<LedgeView>();
         public double[] SnowHeight;
 
         public double MouseX = -1000;
@@ -143,6 +153,79 @@ namespace SnowEffect
             return SnowHeight[idx];
         }
 
+        /// <summary>
+        /// Snow falls onto a window top edge: accumulate on the ledge, spawn a little splash and
+        /// drop the flake back in at the top of the screen.
+        /// </summary>
+        private void LandOnLedge(Flake f, LedgeView lv)
+        {
+            int buckets = lv.Source != null && lv.Source.Heights != null ? lv.Source.Heights.Length : 0;
+            if (buckets > 0)
+            {
+                int idx = (int)Math.Floor((f.X - lv.Left) / SPACING);
+                const int range = 3;
+                for (int j = -range; j <= range; j++)
+                {
+                    int ni = idx + j;
+                    if (ni < 0 || ni >= buckets) continue;
+                    double factor = 1 - Math.Abs(j) / (double)(range + 1);
+                    double v = lv.Source.Heights[ni] + f.R * Settings.AccumulationSpeed * factor * 1.6;
+                    lv.Source.Heights[ni] = Math.Min(v, 9.0);
+                }
+            }
+
+            for (int p = 0; p < 2; p++)
+            {
+                Particle part = new Particle();
+                part.X = f.X + (Rand() - 0.5) * 10;
+                part.Y = lv.Top - Rand() * 4;
+                part.VX = (Rand() - 0.5) * 0.5;
+                part.VY = Rand() * 0.3;
+                part.R = f.R * 0.4;
+                part.Life = 1;
+                Particles.Add(part);
+            }
+
+            Respawn(f);
+        }
+
+        /// <summary>Snow shakes off a window that moved: turn the ledge snow into falling particles.</summary>
+        public void ShedLedge(LedgeView lv)
+        {
+            if (lv == null || lv.Source == null || lv.Source.Heights == null) return;
+            double[] heights = lv.Source.Heights;
+            for (int i = 0; i < heights.Length; i++)
+            {
+                double h = heights[i];
+                if (h <= 0.35) continue;
+                double x = lv.Left + i * SPACING;
+                if (x < lv.Left || x > lv.Right) continue;
+                int count = 1 + (int)(h / 2.0);
+                if (count > 3) count = 3;
+                for (int c = 0; c < count; c++)
+                {
+                    Particle part = new Particle();
+                    part.X = x + (Rand() - 0.5) * SPACING;
+                    part.Y = lv.Top - Rand() * h;
+                    part.VX = (Rand() - 0.5) * 1.4;
+                    part.VY = 0.2 + Rand() * 0.8;
+                    part.R = 0.7 + Rand() * 1.1;
+                    part.Life = 1;
+                    Particles.Add(part);
+                }
+                heights[i] = 0;
+            }
+        }
+
+        private void Respawn(Flake f)
+        {
+            f.R = Settings.Size * 0.5 + Rand() * 2;
+            f.X = Rand() * Width;
+            f.Y = -10;
+            f.WindX = 0;
+            f.WindY = 0;
+        }
+
         public void Update()
         {
             windX *= 0.95;
@@ -181,11 +264,27 @@ namespace SnowEffect
                     f.WindY *= 0.9;
                 }
 
+                double previousY = f.Y;
                 f.X += f.VX + f.WindX;
                 f.Y += f.VY * Settings.Speed + f.WindY;
 
                 if (f.X < 0) f.X = Width;
                 if (f.X > Width) f.X = 0;
+
+                // Snow can pile up on the top edge of visible windows (topmost window wins).
+                bool landedOnWindow = false;
+                for (int li = 0; li < Ledges.Count; li++)
+                {
+                    LedgeView lv = Ledges[li];
+                    if (f.X < lv.Left || f.X > lv.Right) continue;
+                    if (previousY < lv.Top - f.R && f.Y >= lv.Top - f.R)
+                    {
+                        LandOnLedge(f, lv);
+                        landedOnWindow = true;
+                        break;
+                    }
+                }
+                if (landedOnWindow) continue;
 
                 int idx = (int)Math.Floor(f.X / SPACING);
                 double groundY = Height - GetHeight(idx);
