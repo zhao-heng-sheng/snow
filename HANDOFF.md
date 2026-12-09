@@ -1,7 +1,7 @@
 # 交接文档：下雪特效（GPU 原生重写）
 
 > 面向接管本任务的其他 AI。读完本文应能独立继续开发、验证和发布。
-> 最后更新：2026-12-09，对应分支 `feature/fx-v24`（v2.4：通透渲染 + 显示平滑 + 鼠标热场融化 + 抖落物理；v2.5：百分比积雪深度 / 落点判定 / 窗角圆肩 / 融化可调 / 托盘设置 / 落地涌浪）。
+> 最后更新：2026-12-09，对应分支 `feature/fx-v24`（v2.4：通透渲染 + 显示平滑 + 鼠标热场融化 + 抖落物理；v2.5：百分比积雪深度 / 落点判定 / 窗角圆肩 / 融化可调 / 托盘设置 / 落地涌浪；v2.5.1：充填速率与深度滑杆对齐）。
 > 设计文档：`D:\AgentWorkspaces\snow-fx-optimize-20261209\雪效改进方案-v2.4.md`；
 > 实施与验收记录：仓库内 `docs/v2.4-implementation.md`、`docs/v2.5-implementation.md`（任务工作区同名文档 `雪效改进实施记录-v2.4.md`、`雪效改进实施记录-v2.5.md` 为完整版）。
 
@@ -12,6 +12,7 @@
 v2.4 的四项改进（四层雪体、显示高度低通 + 脏块重建、鼠标热场融化、摩擦+惯性抖落与质量账本）已实现；
 v2.5 在 v2.4 之上按用户六条反馈继续改：积雪深度改成百分比（0-100%）、空中雪落到**雪面**、
 窗沿两端 smoothstep 圆肩、融化速度/范围可调、设置入口收进托盘并修多屏缩放、抖落团块落地不再顶出雪柱。
+v2.5.1 又按 2026-12-09 的新反馈把充填速率与深度滑杆对齐（见 `docs/v2.5-implementation.md` 第 9 节）。
 30 项 headless 量化验收全部通过（`harness/simcheck.exe`），窗角另有 `harness/cornerpreview.exe` 复验；
 **尚未做全屏主观验收，也尚未合并到 master**。
 
@@ -134,11 +135,21 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
   - 删除浮动控制条，设置改由托盘打开（`WM_APP+2`）；设置窗口 PMv2 + 光标所在屏工作区自适应 + `WM_DPICHANGED` 重排，跨屏不再字号/尺寸错位；单实例互斥，重复启动只弹设置；
   - 落地涌浪：`DepositHalfWidth` 按落量铺开 + 整堆释放 `HoldStagger=0.02 s` 错峰 + 显示高度限速；
     单帧单桶最大 0.065 DIP、单帧 200 DIP 区间最大 0.170 DIP，账本误差 0.00%。
+- **v2.5.1**（「设 100% 也只像 10%」）：
+  - 根因不是上限：`MaxDepth` 与设置链路都正常，是「每片沉积量固定」+「`add*(1-h/limit)` 指数饱和」让后半程爬行；
+  - 新增 `SnowEngine.DepthRefDip=16.0`、`DepthEase=0.12`、`AccretionStride=max(1, MaxDepth/DepthRefDip)`；
+    `LandOnLedge` 与地面雪花沉积各乘 `AccretionStride`，团块落地保持原质量账本；
+  - `AddLedgeMass` / `AddGroundMass` 改用 `EaseFactor(h, limit)`：离上限 12% 以上全速，最后 12% 线性收口；
+  - 实测（`harness\fillprobe.exe`，1920×1080、1600 DIP 窗沿、累计速度 0.2、622 片）：
+    40% 30 s 15.7 / 60 s 封顶 16.0（改前 30 s 11.6、270 s 才封顶）；100% 30 s 36.1 / 60 s 封顶 40.0（改前 30 s 14.4、300 s 才 39.0）；
+    地面雪堆同比例加快（40% 60 s 到 55.8/64，100% 60 s 到 159.8/160）；
+  - `SimCheck.BuildAndWarm` 现在用 `NormalizeRidge` 把预热雪脊按峰值归一到 12 DIP，融化/抖落场景不再被充填速率改动牵连；
+    `simcheck.exe` 仍 30 项全过、`cornerpreview.exe` 两肩全过。
 
 ## 6. 待办（按优先级）
 
 1. **全屏主观验收 v2.5**（需要用户同意，见第 9 节）：跑 `dist\下雪特效.exe`（不带 `SNOW_TEST_SMALL`）：
-   积雪深度推到 100% 看是否封顶、空中雪落到窗沿雪面是否堆高、窗角两端是否圆肩、
+   积雪深度推到 100% 看**半分钟内是否到 36 DIP、一分钟封顶 40 DIP**、空中雪落到窗沿雪面是否堆高、窗角两端是否圆肩、
    融化速度/范围滑块推到底是否够快、托盘图标能否打开设置且换屏后字号不变、
    拖动窗口让雪团落到底部时是否还会顶出一根雪柱。
 2. **合并到 master**：验收通过后 `git checkout master && git merge --ff-only feature/fx-v24`，重新 `build.ps1`，推送（走 Clash 代理）。
@@ -164,6 +175,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 | 被遮挡的窗口顶边也在积雪/绘制 | 没算 z 序遮挡 | v2.2 用 `VisibleSpans`（区间减法）只画看得见的段 |
 | 改设置时满屏雪突然跳位 | `ApplySettings` 每次都 `InitFlakes()` 重生成全部雪花 | v2.2 改成数量变了才重建，否则只改半径 |
 | 「积雪高度」滑杆无效 | 该值从未参与物理计算（原版同样是死参数） | v2.2 改名「积雪深度」并接回物理 |
+| 深度滑杆设 100% 却像 10%（v2.5.1 前） | 每片雪花沉积量固定 + `add*(1-h/limit)` 指数饱和：临近上限速率趋零，40 DIP 要在默认片量下堆 4 分钟 | v2.5.1 加 `AccretionStride` 并换成 `EaseFactor`（全速到 88% 再 12% 收口）；调这个曲线前先跑 `harness\fillprobe.exe` |
 | 雪花/雪棱“看不见” | 白色 0.9 叠加在浅色窗口上 | 不是 bug；验证请用深色背景 |
 | **整屏被一大片白糊住（用户报“上面一大片空白”）** | **`SharpDX` 的 `RawRectangleF` 构造函数是 `(left, top, right, bottom)`，不是 `(x, y, w, h)`**；`DrawFlakes` 传了 `(f.X-r, f.Y-r, r*2, r*2)`，于是每片雪花都被画成从 `(f.X-r, f.Y-r)` 到 `(2r, 2r)` 的大矩形，互相重叠成整片白 | 改成 `(f.X-r, f.Y-r, f.X+r, f.Y+r)`（`GpuOverlayWindow.DrawFlakes/DrawParticles`）；`RawRectangleF` 没有 `Width/Height` 属性，编译期不会报错，只能靠反射或实测发现 |
 | 雪花边缘发白发灰、有硬边 | 精灵图按 `AlphaMode.Premultiplied` 创建，却写入了未预乘的 RGB | 生成像素时 RGB 也要乘 alpha（`CreateFlakeSprite`） |

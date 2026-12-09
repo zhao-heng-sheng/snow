@@ -267,6 +267,19 @@ namespace SnowEffect
         /// </summary>
         public const double DepthMaxDip = 40.0;
 
+        /// <summary>
+        /// The depth the per-flake deposit rate was tuned at (the v2.4 default of 16 DIP). A
+        /// deeper setting collects proportionally more snow per flake, otherwise the slider
+        /// would promise a thickness the sky only reaches after several minutes of watching.
+        /// </summary>
+        public const double DepthRefDip = 16.0;
+
+        /// <summary>
+        /// Last fraction of the limit where deposits ease in (see <see cref="AddLedgeMass"/>),
+        /// so a full drift settles against its ceiling instead of snapping into it.
+        /// </summary>
+        public const double DepthEase = 0.12;
+
         /// <summary>Allowed range of the melt speed multiplier (see <see cref="SnowSettings.MeltSpeed"/>).</summary>
         public const double MeltSpeedMin = 0.2;
         public const double MeltSpeedMax = 3.0;
@@ -285,6 +298,20 @@ namespace SnowEffect
             {
                 double pct = SnowLook.Clamp(Settings.DepthPercent, 0.0, 100.0);
                 return DepthMaxDip * pct / 100.0;
+            }
+        }
+
+        /// <summary>
+        /// How much more snow one flake leaves behind than at the reference depth. This is what
+        /// makes the depth slider change the thickness of the cover rather than the time it
+        /// takes to build it: a 100 % ridge is not just taller than a 40 % one, it fills faster.
+        /// </summary>
+        public double AccretionStride
+        {
+            get
+            {
+                double stride = MaxDepth / DepthRefDip;
+                return stride > 1.0 ? stride : 1.0;
             }
         }
 
@@ -641,8 +668,22 @@ namespace SnowEffect
             if (limit <= 0.01 || add <= 0) return;
             double h = ledge.Heights[index];
             if (h >= limit) return;
-            h += add * (1.0 - h / limit);
+            h += add * EaseFactor(h, limit);
             ledge.Heights[index] = Math.Min(h, limit);
+        }
+
+        /// <summary>
+        /// Deposit scale near the ceiling. A pile takes snow at full rate until it is close to
+        /// the limit and only the last <see cref="DepthEase"/> eases in. The earlier linear
+        /// factor (1 - h / limit) halved the rate at half depth and made the upper range crawl,
+        /// which read as "the depth slider stopped raising the snow".
+        /// </summary>
+        private static double EaseFactor(double height, double limit)
+        {
+            if (limit <= 0.0) return 0.0;
+            double room = 1.0 - height / limit;
+            if (room <= 0.0) return 0.0;
+            return room < DepthEase ? room / DepthEase : 1.0;
         }
 
         /// <summary>
@@ -1312,7 +1353,7 @@ namespace SnowEffect
                     // The drift on the bottom of the screen is allowed to be deeper than a
                     // ridge on a window edge: it collects from the whole sky. The total mass
                     // per landing is the same as before, only the distribution is wider.
-                    DepositGround(f.X, f.R * Settings.AccumulationSpeed * 4.0);
+                    DepositGround(f.X, f.R * Settings.AccumulationSpeed * 4.0 * AccretionStride);
                     RelaxGround(idx - 6, idx + 7);
 
                     Respawn(f);
@@ -1505,7 +1546,7 @@ namespace SnowEffect
             if (limit <= 0.01 || add <= 0) return;
             double h = SnowHeight[index];
             if (h >= limit) return;
-            h += add * (1.0 - h / limit);
+            h += add * EaseFactor(h, limit);
             SnowHeight[index] = Math.Min(h, limit);
         }
 
@@ -1685,7 +1726,7 @@ namespace SnowEffect
             // The window edge collects the same snow as the ground, but it is the part the
             // user actually looks at, so it has to build up into a visible ridge within a few
             // seconds instead of a few minutes. The deposit kernel spreads it over +-2 buckets.
-            double amount = f.R * Settings.AccumulationSpeed * 4.0 * 1.6;
+            double amount = f.R * Settings.AccumulationSpeed * 4.0 * 1.6 * AccretionStride;
             LedgeDeposit(lv, f.X, amount);
 
             for (int p = 0; p < 2; p++)
