@@ -58,6 +58,12 @@ namespace SnowEffect
         private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
         [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+        [DllImport("user32.dll")]
+        private static extern bool IsZoomed(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint flags);
+        [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")]
+        private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO info);
         [DllImport("dwmapi.dll")]
         private static extern int DwmGetWindowAttribute(IntPtr hWnd, int attribute, out int value, int size);
         [DllImport("dwmapi.dll")]
@@ -66,6 +72,15 @@ namespace SnowEffect
         private delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
         [StructLayout(LayoutKind.Sequential)]
         private struct RECT { public int Left, Top, Right, Bottom; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MONITORINFO
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public uint dwFlags;
+        }
 
         public int ShedVersion { get; private set; }
 
@@ -109,6 +124,17 @@ namespace SnowEffect
                 if (width < 120 || height < 80) return true;
                 if (bounds.Top < 0) return true;
 
+                // Maximized or screen-flush windows behave like the desktop itself: no volume,
+                // no snow cap.
+                if (IsZoomed(hWnd)) return true;
+                IntPtr monitor = MonitorFromWindow(hWnd, 2);
+                if (monitor != IntPtr.Zero)
+                {
+                    MONITORINFO mi = new MONITORINFO();
+                    mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                    if (GetMonitorInfo(monitor, ref mi) && bounds.Top <= mi.rcMonitor.Top + 2) return true;
+                }
+
                 SnowLedge ledge = new SnowLedge();
                 ledge.Hwnd = hWnd;
                 ledge.Left = bounds.Left;
@@ -136,6 +162,8 @@ namespace SnowEffect
                 map[hWnd] = ledge;
                 return true;
             }, IntPtr.Zero);
+
+            DebugLog.Write("tracker ledges=" + ledges.Count + " shed=" + shedQueue.Count);
 
             // Windows that disappeared: shake their snow off too.
             for (int i = 0; i < previousList.Count; i++)
