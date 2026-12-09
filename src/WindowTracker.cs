@@ -14,15 +14,12 @@ namespace SnowEffect
         public int Right;
         public double[] Heights;   // snow thickness along the top edge, DIP, spacing = SnowEngine.SPACING
 
-        public void Reset(int buckets)
+        public void EnsureBuckets(int buckets)
         {
+            if (buckets < 2) buckets = 2;
             if (Heights == null || Heights.Length != buckets)
             {
                 Heights = new double[buckets];
-            }
-            else
-            {
-                Array.Clear(Heights, 0, Heights.Length);
             }
         }
     }

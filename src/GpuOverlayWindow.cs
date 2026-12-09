@@ -120,6 +120,8 @@ namespace SnowEffect
                 view.Left = (ledge.Left - bounds.X) / scale;
                 view.Right = (ledge.Right - bounds.X) / scale;
                 view.Top = (ledge.Top - bounds.Y) / scale;
+                int buckets = (int)Math.Ceiling((view.Right - view.Left) / SnowEngine.SPACING) + 1;
+                ledge.EnsureBuckets(buckets);
                 engineLedges.Add(view);
             }
         }
@@ -186,6 +188,23 @@ namespace SnowEffect
             DrawSnow(ctx, brush);
             DrawWindowCaps(ctx, brush);
             ctx.EndDraw();
+            if (renderCount % 120 == 0)
+            {
+                int withSnow = 0;
+                double maxCap = 0;
+                for (int i = 0; i < visibleLedges.Count; i++)
+                {
+                    double[] hh = visibleLedges[i].Heights;
+                    if (hh == null) continue;
+                    bool any = false;
+                    for (int b = 0; b < hh.Length; b++)
+                    {
+                        if (hh[b] > 0.1) { any = true; if (hh[b] > maxCap) maxCap = hh[b]; }
+                    }
+                    if (any) withSnow++;
+                }
+                DebugLog.Write("caps ledges=" + visibleLedges.Count + " withSnow=" + withSnow + " maxCap=" + maxCap.ToString("F2"));
+            }
            swapChain.Present(0, DXGI.PresentFlags.None);
         }
 
