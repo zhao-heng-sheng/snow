@@ -18,10 +18,12 @@ namespace SnowEffect
     ///  * Native mode - for monitors with any other DPI. The bitmap is allocated at the monitor's
     ///                physical resolution (identical to DIP size on 100% monitors).
     /// </summary>
-    public class OverlayWindow
+    public class OverlayWindow : IOverlay
     {
         public IntPtr Handle;
         public Rectangle PhysicalBounds;
+        public Rectangle Bounds { get { return PhysicalBounds; } }
+        double IOverlay.Scale { get { return Scale; } }
         public double Scale;            // physical pixels per DIP for this window's content
         public int DipWidth, DipHeight; // engine coordinate space (DIP)
         public SnowEngine Engine;
@@ -34,11 +36,6 @@ namespace SnowEffect
         private DibPool.Surface surface;
         private IntPtr sizePtr, srcPtr, blendPtr;
         private int bitmapWidth, bitmapHeight;
-
-        private static ushort classAtom;
-        private static IntPtr classNamePtr;
-        private static readonly List<OverlayWindow> live = new List<OverlayWindow>();
-        private static Native.WndProcDelegate wndProcKeepAlive;
 
         public OverlayWindow(Rectangle physicalBounds, uint dpi, uint systemDpi, SnowSettings settings, int seed)
         {
@@ -65,8 +62,6 @@ namespace SnowEffect
                 bitmapHeight = DipHeight;
             }
 
-            EnsureClass();
-
             int exStyle = Native.WS_EX_LAYERED | Native.WS_EX_TRANSPARENT | Native.WS_EX_TOPMOST |
                           Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE;
 
@@ -91,14 +86,13 @@ namespace SnowEffect
                 winH = DipHeight;
             }
 
-            Handle = Native.CreateWindowEx(exStyle, (IntPtr)classAtom, IntPtr.Zero, Native.WS_POPUP,
+            Handle = Native.CreateWindowEx(exStyle, (IntPtr)OverlayWindowClass.Atom, IntPtr.Zero, Native.WS_POPUP,
                 winX, winY, winW, winH, IntPtr.Zero, IntPtr.Zero, Native.GetModuleHandle(null), IntPtr.Zero);
             Native.SetThreadDpiAwarenessContext(previous == IntPtr.Zero ? new IntPtr(-4) : previous);
             if (Handle == IntPtr.Zero)
             {
                 throw new InvalidOperationException("CreateWindowEx failed: " + Marshal.GetLastWin32Error());
             }
-            live.Add(this);
 
             surface = DibPool.Acquire(bitmapWidth, bitmapHeight);
             hdcMem = surface.Hdc;
@@ -129,28 +123,6 @@ namespace SnowEffect
             Native.ShowWindow(Handle, Native.SW_SHOWNOACTIVATE);
             Native.SetWindowPos(Handle, new IntPtr(Native.HWND_TOPMOST), 0, 0, 0, 0,
                 Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
-        }
-
-        private static void EnsureClass()
-        {
-            if (classAtom != 0) return;
-            wndProcKeepAlive = new Native.WndProcDelegate(WndProc);
-            classNamePtr = Marshal.StringToHGlobalUni("SnowEffectOverlayWindow");
-            Native.WNDCLASS wc = new Native.WNDCLASS();
-            wc.lpfnWndProc = Marshal.GetFunctionPointerForDelegate(wndProcKeepAlive);
-            wc.hInstance = Native.GetModuleHandle(null);
-            wc.lpszClassName = classNamePtr;
-            classAtom = Native.RegisterClass(ref wc);
-            if (classAtom == 0)
-            {
-                throw new InvalidOperationException("RegisterClass failed: " + Marshal.GetLastWin32Error());
-            }
-        }
-
-        private static IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
-        {
-            if (msg == Native.WM_NCHITTEST) return new IntPtr(Native.HTTRANSPARENT);
-            return Native.DefWindowProc(hWnd, msg, wParam, lParam);
         }
 
         public double LastEngineMs, LastRenderMs, LastPresentMs;
@@ -196,7 +168,6 @@ namespace SnowEffect
 
         public void Close()
         {
-            live.Remove(this);
             if (Handle != IntPtr.Zero)
             {
                 Native.ShowWindow(Handle, 0);
@@ -209,12 +180,5 @@ namespace SnowEffect
             if (blendPtr != IntPtr.Zero) Marshal.FreeHGlobal(blendPtr);
         }
 
-        public static void CloseAll()
-        {
-            while (live.Count > 0)
-            {
-                live[live.Count - 1].Close();
-            }
-        }
     }
 }

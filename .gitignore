@@ -42,3 +42,6 @@ yarn-error.log*
 *.tmp
 *.temp
 .cache/
+
+# Managed GPU bindings shipped with the app
+!lib/*.dll

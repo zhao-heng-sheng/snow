@@ -2,11 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
-using System.IO;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
-using System.Windows.Forms;
 
 namespace SnowEffect
 {
@@ -16,28 +13,42 @@ namespace SnowEffect
         public uint Dpi;
     }
 
-    public class App : ApplicationContext
+    /// <summary>
+    /// Application core: tray icon, monitor overlays and the 60 fps render thread.
+    /// Runs on a plain Win32 message loop (no WinForms) to keep the memory footprint low.
+    /// </summary>
+    public sealed class App
     {
-        private readonly List<OverlayWindow> overlays = new List<OverlayWindow>();
+        private readonly List<IOverlay> overlays = new List<IOverlay>();
         private readonly SnowSettings settings = SnowSettings.Default();
         private readonly object sync = new object();
-        private NotifyIcon tray;
-        private SettingsForm settingsForm;
-        private Icon appIcon;
+        private TrayIcon tray;
+        private SettingsWindow settingsWindow;
+        private ControlWindow controlWindow;
         private string lastMonitorSignature = "";
         private int frames;
         private readonly Stopwatch frameWatch = new Stopwatch();
         private Thread renderThread;
         private volatile bool running = true;
-        private System.Windows.Forms.Timer monitorTimer;
+        private bool shuttingDown;
+        private GpuContext gpu;
+        private bool gpuTried;
+        private uint systemDpi = 96;
 
         private const double TargetFps = 60.0;
 
-        public App()
+        public void Start()
         {
-            appIcon = LoadIcon();
-            CreateTray();
-
+            systemDpi = GetSystemDpi();
+            if (!TestSmallWindow)
+            {
+                tray = new TrayIcon(OpenSettings, ExitApp);
+                if (!tray.Added)
+                {
+                    DebugLog.WriteAlways("notification area unavailable, showing control strip");
+                    controlWindow = new ControlWindow(systemDpi, OpenSettings, ExitApp);
+                }
+            }
             lock (sync)
             {
                 RebuildOverlays();
@@ -47,49 +58,30 @@ namespace SnowEffect
             renderThread.IsBackground = true;
             renderThread.Priority = ThreadPriority.AboveNormal;
             renderThread.Start();
-
-            // Monitor topology is checked on the UI thread: monitor enumeration coordinates depend
-            // on the calling thread's DPI awareness context, and the UI thread is PerMonitorV2.
-            monitorTimer = new System.Windows.Forms.Timer();
-            monitorTimer.Interval = 1000;
-            monitorTimer.Tick += delegate { CheckMonitors(); };
-            monitorTimer.Start();
         }
 
-        private static Icon LoadIcon()
+        private static bool TestSmallWindow
         {
+            get { return Environment.GetEnvironmentVariable("SNOW_TEST_SMALL") == "1"; }
+        }
+
+        private static uint GetSystemDpi()
+        {
+            uint dpi = 96;
             try
             {
-                Assembly asm = Assembly.GetExecutingAssembly();
-                Stream s = asm.GetManifestResourceStream("snow.ico");
-                if (s != null) return new Icon(s);
+                dpi = Native.GetDpiForSystem();
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                DebugLog.WriteAlways("icon load failed: " + ex.Message);
+                dpi = 96;
             }
-            return SystemIcons.Application;
-        }
-
-        private void CreateTray()
-        {
-            tray = new NotifyIcon();
-            tray.Icon = appIcon;
-            tray.Text = "下雪特效";
-            tray.Visible = true;
-
-            ContextMenuStrip menu = new ContextMenuStrip();
-            menu.Items.Add("设置", null, delegate { OpenSettings(); });
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("退出", null, delegate { ExitApp(); });
-            tray.ContextMenuStrip = menu;
-            tray.DoubleClick += delegate { OpenSettings(); };
+            if (dpi < 48) dpi = 96;
+            return dpi;
         }
 
         private void RenderLoop()
         {
-            // New threads do not necessarily inherit the process DPI context; make sure the
-            // render thread queries monitor geometry in physical pixels.
             try
             {
                 Native.SetThreadDpiAwarenessContext(new IntPtr(-4));
@@ -141,7 +133,7 @@ namespace SnowEffect
                     }
                     catch (Exception ex)
                     {
-                        DebugLog.WriteAlways("tick update failed: " + ex.GetType().Name + " " + ex.Message);
+                        DebugLog.WriteAlways("overlay update failed: " + ex.GetType().Name + " " + ex.Message);
                     }
                 }
             }
@@ -149,22 +141,19 @@ namespace SnowEffect
 
             if (frames % 600 == 0)
             {
-                lock (sync)
-                {
-                    DebugLog.Write("frames=" + frames + " frameMs=" + frameWatch.Elapsed.TotalMilliseconds.ToString("F2") + " overlays=" + overlays.Count);
-                    if (overlays.Count > 0)
-                    {
-                        DebugLog.Write("  engineMs=" + overlays[0].LastEngineMs.ToString("F2") +
-                            " renderMs=" + overlays[0].LastRenderMs.ToString("F2") +
-                            " presentMs=" + overlays[0].LastPresentMs.ToString("F2"));
-                    }
-                }
+                DebugLog.Write("frames=" + frames + " frameMs=" + frameWatch.Elapsed.TotalMilliseconds.ToString("F2") + " overlays=" + overlays.Count);
             }
 
+            // Detect monitor hot-plug / resolution / DPI changes once a second.
+            if (frames % 60 == 0)
+            {
+                CheckMonitors();
             }
+        }
 
         private void CheckMonitors()
         {
+            if (TestSmallWindow) return;
             try
             {
                 List<MonitorInfo> monitors = GetMonitors();
@@ -186,28 +175,54 @@ namespace SnowEffect
 
         private void RebuildOverlays()
         {
-            OverlayWindow.CloseAll();
-            overlays.Clear();
+            CloseOverlays();
 
             List<MonitorInfo> monitors = GetMonitors();
-            uint systemDpi = 96;
-            try
+            if (TestSmallWindow)
             {
-                systemDpi = Native.GetDpiForSystem();
+                MonitorInfo probe = new MonitorInfo();
+                probe.Bounds = new Rectangle(100, 100, 400, 300);
+                probe.Dpi = systemDpi;
+                monitors = new List<MonitorInfo>();
+                monitors.Add(probe);
             }
-            catch (Exception)
+
+            if (!gpuTried)
             {
-                systemDpi = 96;
+                gpuTried = true;
+                if (!string.Equals(Environment.GetEnvironmentVariable("SNOW_RENDERER"), "cpu", StringComparison.OrdinalIgnoreCase))
+                {
+                    gpu = GpuContext.TryCreate();
+                }
             }
-            if (systemDpi < 48) systemDpi = 96;
+
+            if (gpu != null)
+            {
+                try
+                {
+                    int gpuSeed = Environment.TickCount;
+                    foreach (MonitorInfo m in monitors)
+                    {
+                        DebugLog.Write("gpu monitor bounds=" + m.Bounds + " dpi=" + m.Dpi + " systemDpi=" + systemDpi);
+                        overlays.Add(new GpuOverlayWindow(gpu, m.Bounds, m.Dpi, systemDpi, settings, gpuSeed++));
+                    }
+                    lastMonitorSignature = Signature(monitors);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    DebugLog.WriteAlways("gpu overlay failed, falling back to software: " + ex.GetType().Name + " " + ex.Message);
+                    CloseOverlays();
+                }
+            }
+
             int seed = Environment.TickCount;
             foreach (MonitorInfo m in monitors)
             {
                 try
                 {
-                    DebugLog.Write("monitor bounds=" + m.Bounds + " dpi=" + m.Dpi + " systemDpi=" + systemDpi);
-                    OverlayWindow w = new OverlayWindow(m.Bounds, m.Dpi, systemDpi, settings, seed++);
-                    overlays.Add(w);
+                    DebugLog.Write("software monitor bounds=" + m.Bounds + " dpi=" + m.Dpi + " systemDpi=" + systemDpi);
+                    overlays.Add(new OverlayWindow(m.Bounds, m.Dpi, systemDpi, settings, seed++));
                 }
                 catch (Exception ex)
                 {
@@ -215,6 +230,21 @@ namespace SnowEffect
                 }
             }
             lastMonitorSignature = Signature(monitors);
+        }
+
+        private void CloseOverlays()
+        {
+            for (int i = 0; i < overlays.Count; i++)
+            {
+                try
+                {
+                    overlays[i].Close();
+                }
+                catch (Exception)
+                {
+                }
+            }
+            overlays.Clear();
         }
 
         private static List<MonitorInfo> GetMonitors()
@@ -260,87 +290,109 @@ namespace SnowEffect
 
         private void OpenSettings()
         {
-            if (settingsForm != null && !settingsForm.IsDisposed)
+            if (settingsWindow != null)
             {
-                settingsForm.Activate();
+                settingsWindow.Focus();
                 return;
             }
-            settingsForm = new SettingsForm(settings, appIcon);
-            settingsForm.Applied += delegate(SnowSettings s)
+            settingsWindow = new SettingsWindow(settings, systemDpi, ApplySettings, OnSettingsClosed);
+        }
+
+        private void OnSettingsClosed()
+        {
+            settingsWindow = null;
+        }
+
+        private void ApplySettings(SnowSettings s)
+        {
+            DebugLog.Write("applied size=" + s.Size + " quantity=" + s.Quantity + " speed=" + s.Speed +
+                " accumulation=" + s.Accumulation + " accumulationSpeed=" + s.AccumulationSpeed);
+            settings.Size = s.Size;
+            settings.Quantity = s.Quantity;
+            settings.Speed = s.Speed;
+            settings.Accumulation = s.Accumulation;
+            settings.AccumulationSpeed = s.AccumulationSpeed;
+            lock (sync)
             {
-                DebugLog.Write("applied size=" + s.Size + " quantity=" + s.Quantity + " speed=" + s.Speed +
-                    " accumulation=" + s.Accumulation + " accumulationSpeed=" + s.AccumulationSpeed);
-                settings.Size = s.Size;
-                settings.Quantity = s.Quantity;
-                settings.Speed = s.Speed;
-                settings.Accumulation = s.Accumulation;
-                settings.AccumulationSpeed = s.AccumulationSpeed;
-                lock (sync)
+                for (int i = 0; i < overlays.Count; i++)
                 {
-                    foreach (OverlayWindow w in overlays)
+                    try
                     {
-                        w.ApplySettings(settings);
+                        overlays[i].ApplySettings(settings);
+                    }
+                    catch (Exception ex)
+                    {
+                        DebugLog.WriteAlways("apply settings failed: " + ex.Message);
                     }
                 }
-            };
-            settingsForm.FormClosed += delegate { settingsForm = null; };
-            settingsForm.Show();
-            settingsForm.Activate();
-            settingsForm.BringToFront();
+            }
         }
 
         private void ExitApp()
         {
+            Native.PostQuitMessage(0);
+        }
+
+        public void Shutdown()
+        {
+            if (shuttingDown) return;
+            shuttingDown = true;
             running = false;
-            if (monitorTimer != null)
-            {
-                monitorTimer.Stop();
-                monitorTimer.Dispose();
-            }
             if (renderThread != null && renderThread.IsAlive)
             {
-                renderThread.Join(300);
+                renderThread.Join(500);
             }
-            if (settingsForm != null && !settingsForm.IsDisposed) settingsForm.Close();
+            if (settingsWindow != null)
+            {
+                settingsWindow.Dispose();
+                settingsWindow = null;
+            }
+            if (controlWindow != null)
+            {
+                controlWindow.Dispose();
+                controlWindow = null;
+            }
             if (tray != null)
             {
-                tray.Visible = false;
                 tray.Dispose();
+                tray = null;
             }
             lock (sync)
             {
-                OverlayWindow.CloseAll();
+                CloseOverlays();
+                if (gpu != null)
+                {
+                    gpu.Dispose();
+                    gpu = null;
+                }
             }
-            Native.timeEndPeriod(1);
-            ExitThread();
         }
+    }
 
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing)
-            {
-                if (appIcon != null) appIcon.Dispose();
-            }
-            base.Dispose(disposing);
-        }
-
+    internal static class Program
+    {
         [STAThread]
         private static void Main()
         {
             Native.timeBeginPeriod(1);
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
+            App app = new App();
             try
             {
-                Application.Run(new App());
+                app.Start();
+                Native.MSG msg;
+                while (Native.GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
+                {
+                    Native.TranslateMessage(ref msg);
+                    Native.DispatchMessage(ref msg);
+                }
             }
             catch (Exception ex)
             {
                 DebugLog.WriteAlways("fatal: " + ex);
-                throw;
             }
             finally
             {
+                app.Shutdown();
                 Native.timeEndPeriod(1);
             }
         }

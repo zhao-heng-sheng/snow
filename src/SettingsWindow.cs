@@ -2,16 +2,15 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.Windows.Forms;
+using System.Runtime.InteropServices;
 
 namespace SnowEffect
 {
     /// <summary>
-    /// Native reproduction of the original settings.html window: dark gradient background,
-    /// five sliders with live value labels, and 重置 / 应用 buttons. Laid out in DIP and
-    /// re-scaled when the window moves to a monitor with a different DPI.
+    /// Native Win32 settings window (no WinForms), painted with GDI+. Reproduces the original
+    /// settings.html look: dark gradient, rounded panels, five sliders and two buttons.
     /// </summary>
-    public class SettingsForm : Form
+    internal sealed class SettingsWindow : IDisposable
     {
         private sealed class Slider
         {
@@ -23,13 +22,6 @@ namespace SnowEffect
             public string Unit;
         }
 
-        private readonly List<Slider> sliders = new List<Slider>();
-        private int dragIndex = -1;
-        private bool hoverReset;
-        private bool hoverApply;
-
-        public event Action<SnowSettings> Applied;
-
         private const float DesignWidth = 400f;
         private const float DesignHeight = 500f;
         private const float Pad = 20f;
@@ -39,82 +31,146 @@ namespace SnowEffect
         private const float ButtonTop = 430f;
         private const float ButtonHeight = 40f;
 
+        private readonly List<Slider> sliders = new List<Slider>();
         private readonly float scale;
+        private readonly Action<SnowSettings> applied;
+        private readonly Action closed;
+        private IntPtr hwnd;
+        private int dragIndex = -1;
+        private bool hoverReset;
+        private bool hoverApply;
+        private bool disposed;
 
-        private float UiScale
-        {
-            get { return scale; }
-        }
+        private static ushort classAtom;
+        private static IntPtr classNamePtr;
+        private static Native.WndProcDelegate procKeepAlive;
+        private static readonly List<SettingsWindow> instances = new List<SettingsWindow>();
 
-        public SettingsForm(SnowSettings current, Icon icon)
+        public SettingsWindow(SnowSettings current, uint systemDpi, Action<SnowSettings> applied, Action closed)
         {
-            uint systemDpi = 96;
-            try
-            {
-                systemDpi = Native.GetDpiForSystem();
-            }
-            catch (Exception)
-            {
-                systemDpi = 96;
-            }
-            if (systemDpi < 48) systemDpi = 96;
+            this.applied = applied;
+            this.closed = closed;
             scale = systemDpi / 96f;
-
-            AutoScaleMode = AutoScaleMode.None;
-            FormBorderStyle = FormBorderStyle.FixedSingle;
-            MaximizeBox = false;
-            MinimizeBox = false;
-            StartPosition = FormStartPosition.Manual;
-            ShowInTaskbar = true;
-            Text = "下雪特效设置";
-            if (icon != null) Icon = icon;
-            DoubleBuffered = true;
-            BackColor = Color.FromArgb(26, 26, 46);
-            ApplyClientSize();
+            if (scale < 1) scale = 1;
 
             Slider s1 = new Slider(); s1.Label = "雪花大小"; s1.Min = 2; s1.Max = 20; s1.Step = 1; s1.Value = current.Size; s1.Unit = "px"; sliders.Add(s1);
             Slider s2 = new Slider(); s2.Label = "雪花数量"; s2.Min = 50; s2.Max = 500; s2.Step = 1; s2.Value = current.Quantity; sliders.Add(s2);
             Slider s3 = new Slider(); s3.Label = "下落速度"; s3.Min = 1; s3.Max = 5; s3.Step = 1; s3.Value = current.Speed; sliders.Add(s3);
             Slider s4 = new Slider(); s4.Label = "积雪高度"; s4.Min = 0; s4.Max = 3000; s4.Step = 1; s4.Value = current.Accumulation; s4.Unit = "px"; sliders.Add(s4);
             Slider s5 = new Slider(); s5.Label = "积雪累计速度"; s5.Min = 0.05; s5.Max = 1; s5.Step = 0.05; s5.Value = current.AccumulationSpeed; sliders.Add(s5);
+
+            EnsureClass();
+            CreateWindow();
         }
 
-        private void ApplyClientSize()
+        public IntPtr Handle { get { return hwnd; } }
+
+        private static void EnsureClass()
         {
-            ClientSize = new Size((int)Math.Round(DesignWidth * UiScale), (int)Math.Round(DesignHeight * UiScale));
+            if (classAtom != 0) return;
+            procKeepAlive = new Native.WndProcDelegate(WndProc);
+            classNamePtr = Marshal.StringToHGlobalUni("SnowEffectSettingsWindow");
+            Native.WNDCLASS wc = new Native.WNDCLASS();
+            wc.lpfnWndProc = Marshal.GetFunctionPointerForDelegate(procKeepAlive);
+            wc.hInstance = Native.GetModuleHandle(null);
+            wc.lpszClassName = classNamePtr;
+            wc.hCursor = Native.LoadCursor(IntPtr.Zero, Native.IDC_ARROW);
+            wc.hbrBackground = IntPtr.Zero;
+            classAtom = Native.RegisterClass(ref wc);
+            if (classAtom == 0)
+            {
+                throw new InvalidOperationException("settings class registration failed: " + Marshal.GetLastWin32Error());
+            }
         }
 
-        protected override void OnLoad(EventArgs e)
+        private void CreateWindow()
         {
-            base.OnLoad(e);
-            Rectangle primary = Screen.PrimaryScreen.Bounds;
-            Location = new Point(primary.Left + (primary.Width - Width) / 2,
-                                 primary.Top + (primary.Height - Height) / 2);
-            DebugLog.Write("settings form bounds=" + Bounds + " scale=" + scale);
+            int style = Native.WS_OVERLAPPED | Native.WS_CAPTION | Native.WS_SYSMENU | Native.WS_MINIMIZEBOX;
+            int width = (int)Math.Round(DesignWidth * scale);
+            int height = (int)Math.Round(DesignHeight * scale);
+            Native.RECT rect = new Native.RECT();
+            rect.Right = width;
+            rect.Bottom = height;
+            Native.AdjustWindowRectEx(ref rect, style, false, 0);
+            int winW = rect.Right - rect.Left;
+            int winH = rect.Bottom - rect.Top;
+
+            int screenW = Native.GetSystemMetrics(Native.SM_CXSCREEN);
+            int screenH = Native.GetSystemMetrics(Native.SM_CYSCREEN);
+            int x = (screenW - winW) / 2;
+            int y = (screenH - winH) / 2;
+
+            hwnd = Native.CreateWindowEx(0, (IntPtr)classAtom, IntPtr.Zero, style, x, y, winW, winH,
+                IntPtr.Zero, IntPtr.Zero, Native.GetModuleHandle(null), IntPtr.Zero);
+            if (hwnd == IntPtr.Zero)
+            {
+                throw new InvalidOperationException("settings window creation failed: " + Marshal.GetLastWin32Error());
+            }
+            Native.SetWindowText(hwnd, "下雪特效设置");
+            instances.Add(this);
+            Native.ShowWindow(hwnd, 5);
+            Native.SetForegroundWindow(hwnd);
+            DebugLog.Write("settings window hwnd=" + hwnd + " scale=" + scale);
         }
 
-        protected override void OnShown(EventArgs e)
+        private static IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
         {
-            base.OnShown(e);
-            DebugLog.Write("settings shown client=" + ClientSize + " bounds=" + Bounds + " dpi=" + DeviceDpi);
+            if (msg == Native.WM_PAINT)
+            {
+                SettingsWindow self = FromHandle(hWnd);
+                if (self != null) self.Paint(hWnd);
+                return IntPtr.Zero;
+            }
+            if (msg == Native.WM_ERASEBKGND)
+            {
+                return new IntPtr(1);
+            }
+            if (msg == Native.WM_LBUTTONDOWN || msg == Native.WM_MOUSEMOVE || msg == Native.WM_LBUTTONUP)
+            {
+                SettingsWindow self = FromHandle(hWnd);
+                if (self != null)
+                {
+                    int x = (short)(lParam.ToInt64() & 0xFFFF);
+                    int y = (short)((lParam.ToInt64() >> 16) & 0xFFFF);
+                    if (msg == Native.WM_LBUTTONDOWN) self.OnMouseDown(x, y);
+                    else if (msg == Native.WM_MOUSEMOVE) self.OnMouseMove(x, y);
+                    else self.OnMouseUp(x, y);
+                }
+                return IntPtr.Zero;
+            }
+            if (msg == Native.WM_CLOSE)
+            {
+                Native.DestroyWindow(hWnd);
+                return IntPtr.Zero;
+            }
+            if (msg == Native.WM_DESTROY)
+            {
+                SettingsWindow self = FromHandle(hWnd);
+                if (self != null) self.Dispose();
+                return IntPtr.Zero;
+            }
+            return Native.DefWindowProc(hWnd, msg, wParam, lParam);
         }
 
-        protected override void OnResize(EventArgs e)
+        private static SettingsWindow FromHandle(IntPtr hWnd)
         {
-            base.OnResize(e);
-            DebugLog.Write("settings resize client=" + ClientSize + " dpi=" + DeviceDpi);
+            for (int i = 0; i < instances.Count; i++)
+            {
+                if (instances[i].hwnd == hWnd) return instances[i];
+            }
+            return null;
         }
 
         private RectangleF GroupRect(int index)
         {
-            float s = UiScale;
+            float s = scale;
             float y = GroupTop + index * (GroupHeight + GroupGap);
             return new RectangleF(Pad * s, y * s, (DesignWidth - Pad * 2) * s, GroupHeight * s);
         }
 
         private RectangleF TrackRect(int index)
         {
-            float s = UiScale;
+            float s = scale;
             RectangleF g = GroupRect(index);
             float left = g.Left + 14f * s;
             float right = g.Right - 14f * s;
@@ -124,13 +180,13 @@ namespace SnowEffect
 
         private RectangleF ResetRect()
         {
-            float s = UiScale;
+            float s = scale;
             return new RectangleF(Pad * s, ButtonTop * s, 170f * s, ButtonHeight * s);
         }
 
         private RectangleF ApplyRect()
         {
-            float s = UiScale;
+            float s = scale;
             return new RectangleF((DesignWidth - Pad - 170f) * s, ButtonTop * s, 170f * s, ButtonHeight * s);
         }
 
@@ -157,33 +213,48 @@ namespace SnowEffect
 
         private static string FormatValue(Slider slider)
         {
-            string text;
-            if (slider.Step >= 1)
-            {
-                text = ((int)Math.Round(slider.Value)).ToString();
-            }
-            else
-            {
-                text = slider.Value.ToString("0.##");
-            }
+            string text = slider.Step >= 1 ? ((int)Math.Round(slider.Value)).ToString() : slider.Value.ToString("0.##");
             if (slider.Unit != null) text += slider.Unit;
             return text;
         }
 
-        protected override void OnPaintBackground(PaintEventArgs e)
+        private void Paint(IntPtr hWnd)
         {
-            // Fully painted in OnPaint to avoid flicker.
+            Native.PAINTSTRUCT ps;
+            IntPtr hdc = Native.BeginPaint(hWnd, out ps);
+            try
+            {
+                Native.RECT client;
+                Native.GetClientRect(hWnd, out client);
+                int width = client.Right - client.Left;
+                int height = client.Bottom - client.Top;
+                if (width <= 0 || height <= 0) return;
+
+                using (Bitmap buffer = new Bitmap(width, height))
+                {
+                    using (Graphics g = Graphics.FromImage(buffer))
+                    {
+                        Render(g, width, height);
+                    }
+                    using (Graphics screen = Graphics.FromHdc(hdc))
+                    {
+                        screen.DrawImageUnscaled(buffer, 0, 0);
+                    }
+                }
+            }
+            finally
+            {
+                Native.EndPaint(hWnd, ref ps);
+            }
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        private void Render(Graphics g, int width, int height)
         {
-            float s = UiScale;
-            Graphics g = e.Graphics;
+            float s = scale;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
 
-            Rectangle full = ClientRectangle;
+            Rectangle full = new Rectangle(0, 0, width, height);
             using (LinearGradientBrush bg = new LinearGradientBrush(
                 new Point(0, 0), new Point(full.Width, full.Height),
                 Color.FromArgb(0x1a, 0x1a, 0x2e), Color.FromArgb(0x0f, 0x34, 0x60)))
@@ -195,11 +266,10 @@ namespace SnowEffect
                 g.FillRectangle(bg, full);
             }
 
-            // Fonts are specified in points, so GDI+ scales them with the monitor DPI automatically.
-            using (Font titleFont = new Font("Segoe UI", 17f, FontStyle.Bold, GraphicsUnit.Point))
-            using (Font labelFont = new Font("Segoe UI", 11.5f, FontStyle.Regular, GraphicsUnit.Point))
-            using (Font valueFont = new Font("Segoe UI", 12.5f, FontStyle.Bold, GraphicsUnit.Point))
-            using (Font buttonFont = new Font("Segoe UI", 11.5f, FontStyle.Regular, GraphicsUnit.Point))
+            using (Font titleFont = new Font("Segoe UI", 17f * s, FontStyle.Bold, GraphicsUnit.Point))
+            using (Font labelFont = new Font("Segoe UI", 11.5f * s, FontStyle.Regular, GraphicsUnit.Point))
+            using (Font valueFont = new Font("Segoe UI", 12.5f * s, FontStyle.Bold, GraphicsUnit.Point))
+            using (Font buttonFont = new Font("Segoe UI", 11.5f * s, FontStyle.Regular, GraphicsUnit.Point))
             using (SolidBrush white = new SolidBrush(Color.White))
             using (SolidBrush valueBrush = new SolidBrush(Color.FromArgb(0x4f, 0xc3, 0xf7)))
             using (SolidBrush trackBrush = new SolidBrush(Color.FromArgb(51, 255, 255, 255)))
@@ -209,7 +279,7 @@ namespace SnowEffect
             {
                 string title = "❄ 下雪特效设置 ❄";
                 SizeF titleSize = g.MeasureString(title, titleFont);
-                g.DrawString(title, titleFont, white, (full.Width - titleSize.Width) / 2f, 10f * s);
+                g.DrawString(title, titleFont, white, (width - titleSize.Width) / 2f, 10f * s);
 
                 for (int i = 0; i < sliders.Count; i++)
                 {
@@ -285,63 +355,60 @@ namespace SnowEffect
             return path;
         }
 
-        protected override void OnMouseDown(MouseEventArgs e)
+        private void OnMouseDown(int x, int y)
         {
-            base.OnMouseDown(e);
-            float s = UiScale;
             for (int i = 0; i < sliders.Count; i++)
             {
                 RectangleF tr = TrackRect(i);
-                RectangleF hit = new RectangleF(tr.Left - 10f * s, tr.Top - 14f * s, tr.Width + 20f * s, tr.Height + 28f * s);
-                if (hit.Contains(e.X, e.Y))
+                RectangleF hit = new RectangleF(tr.Left - 10f * scale, tr.Top - 14f * scale, tr.Width + 20f * scale, tr.Height + 28f * scale);
+                if (hit.Contains(x, y))
                 {
                     dragIndex = i;
-                    sliders[i].Value = ValueFromX(sliders[i], tr, e.X);
-                    Invalidate();
+                    sliders[i].Value = ValueFromX(sliders[i], tr, x);
+                    Native.SetCapture(hwnd);
+                    Native.InvalidateRect(hwnd, IntPtr.Zero, false);
                     return;
                 }
             }
-            if (ResetRect().Contains(e.X, e.Y))
+            if (ResetRect().Contains(x, y))
             {
                 ResetSettings();
                 return;
             }
-            if (ApplyRect().Contains(e.X, e.Y))
+            if (ApplyRect().Contains(x, y))
             {
                 ApplySettings();
-                return;
             }
         }
 
-        protected override void OnMouseMove(MouseEventArgs e)
+        private void OnMouseMove(int x, int y)
         {
-            base.OnMouseMove(e);
             bool repaint = false;
             if (dragIndex >= 0)
             {
                 Slider slider = sliders[dragIndex];
-                slider.Value = ValueFromX(slider, TrackRect(dragIndex), e.X);
+                slider.Value = ValueFromX(slider, TrackRect(dragIndex), x);
                 repaint = true;
             }
-            bool hReset = ResetRect().Contains(e.X, e.Y);
-            bool hApply = ApplyRect().Contains(e.X, e.Y);
+            bool hReset = ResetRect().Contains(x, y);
+            bool hApply = ApplyRect().Contains(x, y);
             if (hReset != hoverReset || hApply != hoverApply)
             {
                 hoverReset = hReset;
                 hoverApply = hApply;
-                Cursor = (hReset || hApply) ? Cursors.Hand : Cursors.Default;
+                Native.SetCursor(Native.LoadCursor(IntPtr.Zero, (hReset || hApply) ? Native.IDC_HAND : Native.IDC_ARROW));
                 repaint = true;
             }
-            if (repaint) Invalidate();
+            if (repaint) Native.InvalidateRect(hwnd, IntPtr.Zero, false);
         }
 
-        protected override void OnMouseUp(MouseEventArgs e)
+        private void OnMouseUp(int x, int y)
         {
-            base.OnMouseUp(e);
             if (dragIndex >= 0)
             {
                 dragIndex = -1;
-                Invalidate();
+                Native.ReleaseCapture();
+                Native.InvalidateRect(hwnd, IntPtr.Zero, false);
             }
         }
 
@@ -353,7 +420,7 @@ namespace SnowEffect
             sliders[2].Value = d.Speed;
             sliders[3].Value = d.Accumulation;
             sliders[4].Value = d.AccumulationSpeed;
-            Invalidate();
+            Native.InvalidateRect(hwnd, IntPtr.Zero, false);
             ApplySettings();
         }
 
@@ -365,8 +432,25 @@ namespace SnowEffect
             s.Speed = (int)Math.Round(sliders[2].Value);
             s.Accumulation = (int)Math.Round(sliders[3].Value);
             s.AccumulationSpeed = sliders[4].Value;
-            Action<SnowSettings> handler = Applied;
-            if (handler != null) handler(s);
+            if (applied != null) applied(s);
+        }
+
+        public void Focus()
+        {
+            if (hwnd != IntPtr.Zero)
+            {
+                Native.SetForegroundWindow(hwnd);
+                Native.InvalidateRect(hwnd, IntPtr.Zero, false);
+            }
+        }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            instances.Remove(this);
+            hwnd = IntPtr.Zero;
+            if (closed != null) closed();
         }
     }
 }

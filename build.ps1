@@ -32,12 +32,23 @@ $cscArgs = @(
     ('/win32manifest:' + $manifestPath),
     ('/resource:' + $iconPath + ',snow.ico'),
     '/r:System.dll',
-    '/r:System.Drawing.dll',
-    '/r:System.Windows.Forms.dll'
-) + $sources
+    '/r:System.Drawing.dll'
+)
+$sharpDx = @('SharpDX.dll', 'SharpDX.Mathematics.dll', 'SharpDX.DXGI.dll', 'SharpDX.Direct2D1.dll', 'SharpDX.Direct3D11.dll', 'SharpDX.DirectComposition.dll')
+foreach ($dll in $sharpDx) {
+    $dllPath = Join-Path $root ('lib\' + $dll)
+    if (-not (Test-Path $dllPath)) { throw ('Missing GPU dependency: ' + $dllPath) }
+    $cscArgs += ('/r:' + $dllPath)
+}
+$cscArgs += $sources
 
 & $csc @cscArgs
 if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
+
+# Ship the managed GPU bindings next to the executable.
+foreach ($dll in $sharpDx) {
+    Copy-Item (Join-Path $root ('lib\' + $dll)) (Join-Path $dist $dll) -Force
+}
 
 Write-Host ''
 Write-Host ('Built: ' + $exePath)
