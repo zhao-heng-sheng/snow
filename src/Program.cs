@@ -293,9 +293,15 @@ namespace SnowEffect
 
             List<MonitorInfo> one = new List<MonitorInfo>();
             one.Add(monitors[index]);
-            DebugLog.Write("test screen limited to index " + index + " bounds=" + monitors[index].Bounds);
+            if (!testScreenLogged)
+            {
+                testScreenLogged = true;
+                DebugLog.Write("test screen limited to index " + index + " bounds=" + monitors[index].Bounds);
+            }
             return one;
         }
+
+        private static bool testScreenLogged;
 
         private static List<MonitorInfo> GetMonitors()
         {

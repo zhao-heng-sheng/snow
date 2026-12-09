@@ -54,7 +54,7 @@ namespace SnowEffect
             if (scale < 1) scale = 1;
 
             Slider s1 = new Slider(); s1.Label = "雪花大小"; s1.Min = 2; s1.Max = 20; s1.Step = 1; s1.Value = current.Size; s1.Unit = "px"; sliders.Add(s1);
-            Slider s2 = new Slider(); s2.Label = "雪花数量"; s2.Min = 50; s2.Max = 300; s2.Step = 1; s2.Value = current.Quantity; sliders.Add(s2);
+            Slider s2 = new Slider(); s2.Label = "雪花密度"; s2.Min = 100; s2.Max = 800; s2.Step = 50; s2.Value = current.Quantity; sliders.Add(s2);
             Slider s3 = new Slider(); s3.Label = "下落速度"; s3.Min = 1; s3.Max = 5; s3.Step = 1; s3.Value = current.Speed; sliders.Add(s3);
             Slider s4 = new Slider(); s4.Label = "积雪深度"; s4.Min = 2; s4.Max = 40; s4.Step = 1; s4.Value = current.Accumulation; s4.Unit = "px"; sliders.Add(s4);
             Slider s5 = new Slider(); s5.Label = "积雪累计速度"; s5.Min = 0.05; s5.Max = 1; s5.Step = 0.05; s5.Value = current.AccumulationSpeed; sliders.Add(s5);

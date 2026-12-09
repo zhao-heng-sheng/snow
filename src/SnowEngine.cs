@@ -7,14 +7,21 @@ namespace SnowEffect
     public class SnowSettings
     {
         public int Size = 3;
-        public int Quantity = 100;
+
+        /// <summary>
+        /// How much snow there is, as flakes per megapixel of surface. Snow falls over an
+        /// area, so the real number of flakes follows the size of the screen: one number
+        /// that fits a small laptop and a large monitor.
+        /// </summary>
+        public int Quantity = 300;
+
         public int Speed = 2;
 
         /// <summary>
         /// How deep the snow may pile up, in DIP. It limits the ridge on the window edges and
         /// the drift on the bottom of the screen.
         /// </summary>
-        public int Accumulation = 12;
+        public int Accumulation = 16;
 
         /// <summary>How fast the snow piles up.</summary>
         public double AccumulationSpeed = 0.2;
@@ -125,8 +132,8 @@ namespace SnowEffect
     public class SnowEngine
     {
         public const double SPACING = 5.0;
-        public const int MaxFlakes = 300;
-        public const int MaxParticles = 220;
+        public const int MaxFlakes = 1200;
+        public const int MaxParticles = 400;
 
         /// <summary>
         /// Angle of repose: the largest height difference (DIP) tolerated between two
@@ -181,18 +188,11 @@ namespace SnowEffect
 
         public void ApplySettings(SnowSettings settings)
         {
-            bool countChanged = settings.Quantity != Settings.Quantity;
             Settings = settings.Clone();
-
-            if (countChanged)
-            {
-                InitFlakes();
-                return;
-            }
 
             // The flakes keep their place. Changing the size or the speed must not make the
             // whole field jump to new positions, which reads as a glitch rather than a setting.
-            int target = Math.Min(Settings.Quantity, MaxFlakes);
+            int target = TargetFlakeCount;
             while (Flakes.Count > target) Flakes.RemoveAt(Flakes.Count - 1);
             while (Flakes.Count < target) Flakes.Add(CreateFlake(false));
             for (int i = 0; i < Flakes.Count; i++)
@@ -202,9 +202,28 @@ namespace SnowEffect
             }
         }
 
+        /// <summary>
+        /// How many flakes the field holds. Snow falls over an area, so the number of flakes
+        /// has to follow the size of the surface: with a fixed count a large monitor would
+        /// look four times emptier than a small one with the same setting. The setting is
+        /// read as flakes per megapixel, and the floor keeps a small surface from being
+        /// empty.
+        /// </summary>
+        public int TargetFlakeCount
+        {
+            get
+            {
+                double area = Width * Height;
+                int count = (int)Math.Round(Settings.Quantity * area / 1000000.0);
+                if (count < 80) count = 80;
+                if (count > MaxFlakes) count = MaxFlakes;
+                return count;
+            }
+        }
+
         public void InitFlakes()
         {
-            int count = Math.Min(Settings.Quantity, MaxFlakes);
+            int count = TargetFlakeCount;
             Flakes.Clear();
             for (int i = 0; i < count; i++)
             {
@@ -668,7 +687,10 @@ namespace SnowEffect
                         if (ni >= 0 && ni < SnowHeight.Length)
                         {
                             double factor = 1 - Math.Abs(j) / (double)(range + 1);
-                            double limit = Math.Min(Height * 0.4, MaxDepth * 2.5);
+                            // The drift on the bottom of the screen is allowed to be deeper than
+                            // a ridge on a window edge: it collects from the whole sky. It has
+                            // to be deep enough to show above the task bar.
+                            double limit = Math.Min(Height * 0.18, MaxDepth * 4.0);
                             double v = SnowHeight[ni] + f.R * Settings.AccumulationSpeed * factor;
                             SnowHeight[ni] = Math.Min(v, limit);
                         }
@@ -723,7 +745,10 @@ namespace SnowEffect
         /// </summary>
         private void LandOnLedge(Flake f, LedgeView lv)
         {
-            double amount = f.R * Settings.AccumulationSpeed * 2.0;
+            // The window edge collects the same snow as the ground, but it is the part the
+            // user actually looks at, so it has to build up into a visible ridge within a few
+            // seconds instead of a few minutes.
+            double amount = f.R * Settings.AccumulationSpeed * 4.0;
             LedgeDeposit(lv, f.X, amount);
 
             for (int p = 0; p < 2; p++)

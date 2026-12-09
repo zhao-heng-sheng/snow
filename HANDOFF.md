@@ -130,6 +130,9 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 | 改设置时满屏雪突然跳位 | `ApplySettings` 每次都 `InitFlakes()` 重生成全部雪花 | v2.2 改成数量变了才重建，否则只改半径 |
 | 「积雪高度」滑杆无效 | 该值从未参与物理计算（原版同样是死参数） | v2.2 改名「积雪深度」并接回物理 |
 | 雪花/雪棱“看不见” | 白色 0.9 叠加在浅色窗口上 | 不是 bug；验证请用深色背景 |
+| **整屏被一大片白糊住（用户报“上面一大片空白”）** | **`SharpDX` 的 `RawRectangleF` 构造函数是 `(left, top, right, bottom)`，不是 `(x, y, w, h)`**；`DrawFlakes` 传了 `(f.X-r, f.Y-r, r*2, r*2)`，于是每片雪花都被画成从 `(f.X-r, f.Y-r)` 到 `(2r, 2r)` 的大矩形，互相重叠成整片白 | 改成 `(f.X-r, f.Y-r, f.X+r, f.Y+r)`（`GpuOverlayWindow.DrawFlakes/DrawParticles`）；`RawRectangleF` 没有 `Width/Height` 属性，编译期不会报错，只能靠反射或实测发现 |
+| 雪花边缘发白发灰、有硬边 | 精灵图按 `AlphaMode.Premultiplied` 创建，却写入了未预乘的 RGB | 生成像素时 RGB 也要乘 alpha（`CreateFlakeSprite`） |
+| 大屏上雪很稀（每屏只有零星几点） | 雪花数量是绝对值（默认 100），撒在 1536×960 DIP 上密度只有小窗的 1/30 | v2.2 改成**按面积缩放**：设置项读作「每百万平方 DIP 的片数」，实际片数 = `Quantity × 面积 / 1e6`（下限 80，上限 `MaxFlakes`） |
 | 托盘图标没有 | 受限会话里 `Shell_NotifyIcon` 返回 False（Access Denied） | 自动显示右下角控制条（预期行为） |
 | `git push` 连接被重置 | 本机直连 GitHub 不通 | 用本机 Clash 代理：先探测 `127.0.0.1` 上的 mixed-port（本次为 27827/27828），`git -c http.proxy=http://127.0.0.1:<port> push`；或用 GitHub API |
 
