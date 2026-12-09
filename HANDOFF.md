@@ -12,7 +12,7 @@
 v2.4 的四项改进（四层雪体、显示高度低通 + 脏块重建、鼠标热场融化、摩擦+惯性抖落与质量账本）已实现；
 v2.5 在 v2.4 之上按用户六条反馈继续改：积雪深度改成百分比（0-100%）、空中雪落到**雪面**、
 窗沿两端 smoothstep 圆肩、融化速度/范围可调、设置入口收进托盘并修多屏缩放、抖落团块落地不再顶出雪柱。
-v2.5.1 又按 2026-12-09 的新反馈把充填速率与深度滑杆对齐，v2.5.2 再把满堆后两角的「水龙头」收成零星滑落（见 `docs/v2.5-implementation.md` 第 9、10 节）。
+v2.5.1 又按 2026-12-09 的新反馈把充填速率与深度滑杆对齐，v2.5.2 再把满堆后两角的「水龙头」收成零星滑落（见 `docs/v2.5-implementation.md` 第 9、10 节；交接要点见 `docs/handover-v2.5.2.md`）。
 30 项 headless 量化验收全部通过（`harness/simcheck.exe`），窗角另有 `harness/cornerpreview.exe` 复验；
 **尚未做全屏主观验收，也尚未合并到 master**。
 
@@ -159,16 +159,23 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 ## 6. 待办（按优先级）
 
-1. **全屏主观验收 v2.5**（需要用户同意，见第 9 节）：跑 `dist\下雪特效.exe`（不带 `SNOW_TEST_SMALL`）：
+1. **全屏主观验收 v2.5.2**（需要用户同意，见第 9 节）：跑 `dist\下雪特效.exe`（不带 `SNOW_TEST_SMALL`）：
    积雪深度推到 100% 看**半分钟内是否到 36 DIP、一分钟封顶 40 DIP**、空中雪落到窗沿雪面是否堆高、窗角两端是否圆肩、
    融化速度/范围滑块推到底是否够快、托盘图标能否打开设置且换屏后字号不变、
-   拖动窗口让雪团落到底部时是否还会顶出一根雪柱。
-2. **合并到 master**：验收通过后 `git checkout master && git merge --ff-only feature/fx-v24`，重新 `build.ps1`，推送（走 Clash 代理）。
-3. **性能与观感微调**（可选）：
+   拖动窗口让雪团落到底部时是否还会顶出一根雪柱、
+   **满堆后两端是否只剩零星滑落（不再是两个固定水龙头）——这一项需要实机看，量化侧 `shedprobe` 已给出 1.3 块/s**。
+2. **按观感微调满堆溢出口**（v2.5.2 留下的旋钮，全是一行常量，改完必须重跑 `shedprobe` + `simcheck`）：
+   - 还嫌多：`SnowEngine.CornerFeedMax` 0.03 → 0.02 / 0.015；
+   - 想更碎：`CornerBankRelease` 5.0 → 6.0 / 8.0；
+   - 想摊更开：`zone` 上限 90 → 140 DIP（`RelaxLedge` 内）；
+   - 判据：100% 深度满堆后团块 1–3 块/s、排出 5–10 mass/s、账本误差 0.00%、`simcheck` 30 项全过。
+3. **合并到 master**：验收通过后 `git checkout master && git merge --ff-only feature/fx-v24`，重新 `build.ps1`，推送（走 Clash 代理）。
+4. **性能与观感微调**（可选）：
    - 三层 rim 描边约占 0.3 ms；如果全屏 `frameAvgMs` 超预算，可用 `SNOW_NORIM=1` 对比后减一层或只给雪棱画光晕；
    - 主屏 1536×960@200% 尚未实测，按分块预算与 1080p 同级；
    - 宽屏大面积融化时湿膜受 64 桶/帧上限约束，可提高上限或按块合并。
-4. 可选：安装包/开机自启脚本（当前只有便携 exe）。
+5. 可选：把 `shedprobe` 的判据（团块数/mass/s 上界）固化成 `simcheck` 第 31–33 项，防止以后改拓扑又退化成水龙头。
+6. 可选：安装包/开机自启脚本（当前只有便携 exe）。
 
 ## 7. 已知坑与证据（务必看）
 
@@ -210,11 +217,18 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 6. `SNOW_DEBUG` 日志中 `caps ledges` 行：普通窗口 `withSnow>0`，最大化窗口不计入；
    同一行的 `maxChunkAgeMs ≤50`、`error`（团块账本）≤2%；
 7. 拖动普通窗口后雪散落、随后在新位置继续堆积；
-8. **headless 量化验收**（无需窗口，先在任务目录跑）：
+8. **headless 量化验收**（无需窗口，先在任务目录跑；任务目录在公司机上是 `D:\AgentWorkspaces\snow-fx-optimize-20261209\harness`，
+   在家用同步目录上是 `D:\1801834\123同步文件夹\works\snow-fx-optimize-20261209\harness`，两者等价）：
    ```powershell
-   powershell -ExecutionPolicy Bypass -File D:\AgentWorkspaces\snow-fx-optimize-20261209\harness\build-simcheck.ps1
-   & D:\AgentWorkspaces\snow-fx-optimize-20261209\harness\simcheck.exe   # 期望 ALL CHECKS PASSED
+   cd <任务目录>\harness
+   powershell -ExecutionPolicy Bypass -File .\build-simcheck.ps1
+   powershell -ExecutionPolicy Bypass -File .\build-corner.ps1
+   powershell -ExecutionPolicy Bypass -File .\build-shedprobe.ps1
+   .\simcheck.exe            # 期望 ALL CHECKS PASSED（30 项）
+   .\cornerpreview.exe .     # 期望 CORNER CHECKS PASSED
+   .\shedprobe.exe 100 120   # 满堆后应 ≈1.3 块/s、≈6.4 mass/s、落点摊在角外
    ```
+   注意：这些探针是**编译期内联** `src\SnowEngine.cs` 的，改完引擎必须重新 build，否则测的是旧逻辑。
 9. **离线复现**（不需要占用桌面）：
    ```powershell
    powershell -ExecutionPolicy Bypass -File D:\AgentWorkspaces\snow-fx-optimize-20261209\harness\build-preview.ps1
@@ -239,12 +253,15 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 ## 10. 给接管 AI 的建议开场（可直接复制）
 
 ```
-项目：https://github.com/zhao-heng-sheng/snow（Windows 下雪特效，已从 Electron 重写为原生 GPU 版）
-当前工作分支：feature/window-snow（= master + 窗口体积碰撞/窗沿积雪/移动抖落）
-先读仓库根目录 HANDOFF.md，然后：
-1) git checkout feature/window-snow && powershell -ExecutionPolicy Bypass -File .\build.ps1
-2) 用 SNOW_DEBUG=1 跑 dist\下雪特效.exe，检查日志与内存/CPU（目标：内存<150MB、CPU<30%单核）
-3) 验收窗口积雪与抖落；注意鼠标穿透必须保留 WS_EX_LAYERED
-4) 验收通过后合并到 master，并补 README
-约束：不要打扰用户桌面，全屏测试先征得同意；验证优先用 SNOW_TEST_SMALL=1 小窗。
+项目：https://github.com/zhao-heng-sheng/snow（Windows 下雪特效，已从 Electron 重写为原生 GPU 版，C# + D3D11/D2D）
+当前工作分支：feature/fx-v24（已推送到 d045b00 = v2.5.1 + v2.5.2）
+先读仓库根目录 HANDOFF.md，再读 docs/handover-v2.5.2.md（专门写给你的变更交接），
+细节看 docs/v2.5-implementation.md 第 9、10 节（v2.5.1 深度滑杆 / v2.5.2 满堆溢出口）：
+1) git checkout feature/fx-v24 && powershell -ExecutionPolicy Bypass -File .\build.ps1
+2) 在任务目录 harness 里跑 simcheck.exe（30 项必须全过）、cornerpreview.exe、shedprobe.exe 100 120（满堆 ≈1.3 块/s）
+3) 下一步是全屏主观验收（先征得用户同意），重点看深度 100% 满堆后两端是否只剩零星滑落
+4) 需要微调时只动 SnowEngine.CornerFeedMax / CornerBankRelease / zone 三个旋钮，改完必须重跑上面三项；
+   不要为了「少掉雪」去放慢坡度松弛（会让 S2/P5/P6/L3 四项失败），释放点也必须留在窗体外面
+5) 验收通过后合并 master：git checkout master && git merge --ff-only feature/fx-v24，重新 build.ps1，推送
+约束：不要打扰用户桌面，全屏测试先征得同意；验证优先用 SNOW_TEST_SMALL=1 小窗；探针编译期内联引擎源码，改引擎必须重建探针。
 ```
