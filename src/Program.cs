@@ -272,6 +272,31 @@ namespace SnowEffect
             overlays.Clear();
         }
 
+        /// <summary>
+        /// Keeps only one monitor when SNOW_TEST_SCREEN names it, so a verification run does
+        /// not cover the whole desktop. The index counts the monitors from left to right.
+        /// </summary>
+        private static List<MonitorInfo> LimitToTestScreen(List<MonitorInfo> monitors)
+        {
+            string filter = Environment.GetEnvironmentVariable("SNOW_TEST_SCREEN");
+            if (string.IsNullOrEmpty(filter) || monitors.Count <= 1) return monitors;
+
+            int index;
+            if (!int.TryParse(filter, out index)) return monitors;
+
+            monitors.Sort(delegate(MonitorInfo a, MonitorInfo b) { return a.Bounds.X.CompareTo(b.Bounds.X); });
+            if (index < 0 || index >= monitors.Count)
+            {
+                DebugLog.WriteAlways("SNOW_TEST_SCREEN=" + filter + " out of range, using all screens");
+                return monitors;
+            }
+
+            List<MonitorInfo> one = new List<MonitorInfo>();
+            one.Add(monitors[index]);
+            DebugLog.Write("test screen limited to index " + index + " bounds=" + monitors[index].Bounds);
+            return one;
+        }
+
         private static List<MonitorInfo> GetMonitors()
         {
             List<MonitorInfo> list = new List<MonitorInfo>();
@@ -299,7 +324,7 @@ namespace SnowEffect
                 return true;
             };
             Native.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, proc, IntPtr.Zero);
-            return list;
+            return LimitToTestScreen(list);
         }
 
         private static string Signature(List<MonitorInfo> monitors)
