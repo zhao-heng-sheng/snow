@@ -6,7 +6,9 @@
 
 ## 直接运行
 
-下载 [`dist/下雪特效.exe`](dist/下雪特效.exe) 双击即可。首次运行可能被 SmartScreen 拦一下（未做代码签名），选“更多信息 → 仍要运行”。
+到 [Releases](https://github.com/zhao-heng-sheng/snow/releases/latest) 下载 **`SnowEffect-v2.5.5.exe`**（管理员版）双击即可，单文件 174 KB，不需要安装。首次运行可能被 SmartScreen 拦一下（未做代码签名），选“更多信息 → 仍要运行”。
+
+不想下载？**[在线效果页](https://zhao-heng-sheng.github.io/snow/)** 用 canvas 照引擎的参数重写了一场雪，窗沿积雪、光标融化都能直接玩。
 
 - 托盘出现雪花图标，右键是**设置 / 退出**。
 - 这是**管理员权限版**：只有以管理员身份运行，雪才盖得住任务管理器、安装程序这类高权限窗口。日常只想盖普通窗口，用 `build.ps1` 编一份普通权限版即可。
@@ -111,6 +113,8 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 `build.ps1` 会把 `lib\` 里的 6 个 SharpDX DLL 复制到 `dist\`。脚本本身是纯 ASCII，可执行文件名用码点拼出来，避免中文在非 UTF-8 代码页下被写坏。
 
+仓库里**不提交** exe，成品只走 [Releases](https://github.com/zhao-heng-sheng/snow/releases)：管理员版 `SnowEffect-v2.5.5.exe`、普通权限版 `SnowEffect-v2.5.5-noelevation.exe`，两者 sha256 写在 release 说明里。
+
 ## 调试环境变量
 
 | 变量 | 作用 |
@@ -137,7 +141,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 | v2.5.4 | 雪脊给窗口圆角让位、深度 100% 到屏高、dist 默认管理员版 |
 | v2.5.5 | 默认值重排、融化热区改成横向 1.5 倍的椭圆并按可见跨度加热 |
 
-详细实现与验收记录见 [`docs/`](docs/)：`v2.4-implementation.md`、`v2.5-implementation.md`、`handover-v2.5.2.md`。
+详细实现与验收记录见 [`docs/`](docs/)：`v2.4-implementation.md`、`v2.5-implementation.md`、`handover-v2.5.2.md`。同一目录还是线上效果页的源码（`index.html` / `style.css` / `snow.js`），由 GitHub Pages 从 `master` 的 `/docs` 直接发布。
 
 ## 已知边界
 
