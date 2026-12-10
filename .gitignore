@@ -45,3 +45,8 @@ yarn-error.log*
 
 # Managed GPU bindings shipped with the app
 !lib/*.dll
+
+# 只把管理员版成品随仓库分发，其余构建产物仍然忽略
+!dist/
+!dist/下雪特效.exe
+
