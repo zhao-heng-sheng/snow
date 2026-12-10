@@ -16,6 +16,7 @@ namespace SnowEffect
         private const uint CallbackMessage = Native.WM_APP + 1;
         private const uint OpenSettingsMessage = Native.WM_APP + 2;
         private static readonly IntPtr RetryTimerId = new IntPtr(2);
+        private const int MaxRetries = 30;
         private int retries;
 
         private readonly Action onSettings;
@@ -50,6 +51,22 @@ namespace SnowEffect
             }
             instances.Add(this);
             AddIcon();
+            if (!added)
+            {
+                // Shell_NotifyIcon fails while explorer is still building the tray (logon race,
+                // explorer restart). Nothing else would ever retry it, so arm the timer here.
+                ScheduleRetry();
+            }
+        }
+
+        /// <summary>Arms one more add attempt, with a short back-off while explorer settles.</summary>
+        private void ScheduleRetry()
+        {
+            if (disposed || added || hwnd == IntPtr.Zero) return;
+            if (retries >= MaxRetries) return;
+            uint delay = 400u << Math.Min(retries, 3);   // 400, 800, 1600, 3200, 3200 ms ...
+            if (delay > 3200) delay = 3200;
+            Native.SetTimer(hwnd, RetryTimerId, delay, IntPtr.Zero);
         }
 
         private static void EnsureClass()
@@ -98,7 +115,10 @@ namespace SnowEffect
             data.hIcon = hIcon;
             data.szTip = "下雪特效";
             added = Native.Shell_NotifyIcon(Native.NIM_ADD, ref data);
-            DebugLog.Write("tray add=" + added + " hwnd=" + hwnd + " icon=" + hIcon + " cbSize=" + data.cbSize + " err=" + Marshal.GetLastWin32Error());
+            int err = Marshal.GetLastWin32Error();
+            if (added) DebugLog.Write("tray add=1 hwnd=" + hwnd + " icon=" + hIcon);
+            else DebugLog.WriteAlways("tray add failed (NIM_ADD) hwnd=" + hwnd + " icon=" + hIcon +
+                " cbSize=" + data.cbSize + " err=" + err);
         }
 
         private static IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
@@ -129,17 +149,37 @@ namespace SnowEffect
             if (msg == Native.WM_TIMER && wParam == RetryTimerId)
             {
                 TrayIcon self = FromHandle(hWnd);
-                if (self != null)
+                if (self != null && !self.disposed)
                 {
-                    self.AddIcon();
-                    if (!self.added) Native.SetTimer(hWnd, RetryTimerId, 2000, IntPtr.Zero);
+                    Native.KillTimer(hWnd, RetryTimerId);
+                    if (!self.added)
+                    {
+                        self.retries++;
+                        self.AddIcon();
+                        if (self.added)
+                        {
+                            DebugLog.WriteAlways("tray icon appeared after " + self.retries + " retry(s)");
+                        }
+                        else
+                        {
+                            self.ScheduleRetry();
+                            if (self.retries >= MaxRetries)
+                            {
+                                DebugLog.WriteAlways("tray icon still missing after " + self.retries + " retries; giving up");
+                            }
+                        }
+                    }
                 }
                 return IntPtr.Zero;
             }
             if (taskbarCreatedMessage != 0 && msg == taskbarCreatedMessage)
             {
                 TrayIcon self = FromHandle(hWnd);
-                if (self != null) self.AddIcon();
+                if (self != null)
+                {
+                    self.AddIcon();
+                    if (!self.added) self.ScheduleRetry();
+                }
                 return IntPtr.Zero;
             }
             if (msg == Native.WM_DESTROY)

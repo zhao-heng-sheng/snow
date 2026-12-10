@@ -760,31 +760,20 @@ namespace SnowEffect
             // the footprint would pile the ground under the window instead of beside it.
             double zone = (ledge.Right - ledge.Left) * 0.12;
             if (zone > 90.0) zone = 90.0;
+            if (zone < 12.0) zone = 12.0;
             if (ledge.CornerPendingL > CornerBankRelease)
             {
                 double mass = ledge.CornerPendingL;
                 ledge.CornerPendingL = 0;
                 RelCorner += mass;
-                ReleaseClumpSide(ledge,
-                    ledge.Left - 2.0 - Rand() * zone,
-                    ledge.Top + Rand() * 3.0,
-                    mass,
-                    -(4.0 + Rand() * 14.0),
-                    6.0 + Rand() * 5.0,
-                    Rand() * 0.08);
+                SpillCorner(ledge, mass, true, zone);
             }
             if (ledge.CornerPendingR > CornerBankRelease)
             {
                 double mass = ledge.CornerPendingR;
                 ledge.CornerPendingR = 0;
                 RelCorner += mass;
-                ReleaseClumpSide(ledge,
-                    ledge.Right + 2.0 + Rand() * zone,
-                    ledge.Top + Rand() * 3.0,
-                    mass,
-                    4.0 + Rand() * 14.0,
-                    6.0 + Rand() * 5.0,
-                    Rand() * 0.08);
+                SpillCorner(ledge, mass, false, zone);
             }
 
             for (int i = 0; i < n; i++)
@@ -1050,6 +1039,39 @@ namespace SnowEffect
         public void ReleaseClumpSide(LedgeView ledge, double x, double y, double mass, double vx, double vy)
         {
             ReleaseClumpSide(ledge, x, y, mass, vx, vy, 0.0);
+        }
+
+        /// <summary>
+        /// Hands the banked corner surplus over as a short trickle instead of one boulder. The
+        /// surplus is split into grains of about a gram, each starting a few hundredths of a
+        /// second after the one before and along a stretch of air just outside the end, so the
+        /// end reads as snow running off rather than a rock being pushed over the edge. The
+        /// grains are scaled to add up to <paramref name="mass"/>, so the shed ledger stays closed.
+        /// </summary>
+        private void SpillCorner(LedgeView ledge, double mass, bool left, double zone)
+        {
+            int grains = (int)Math.Round(mass / 0.9);
+            if (grains < 3) grains = 3;
+            if (grains > 10) grains = 10;
+            double[] weight = new double[grains];
+            double sum = 0.0;
+            for (int i = 0; i < grains; i++)
+            {
+                weight[i] = 0.55 + Rand() * 0.9;
+                sum += weight[i];
+            }
+            double scale = mass / sum;
+            double dir = left ? -1.0 : 1.0;
+            for (int i = 0; i < grains; i++)
+            {
+                double offset = 1.5 + Rand() * zone;
+                double x = left ? ledge.Left - offset : ledge.Right + offset;
+                double y = ledge.Top + 0.5 + Rand() * 2.5;
+                double vx = dir * (3.0 + Rand() * 13.0);
+                double vy = 4.0 + Rand() * 7.0;
+                double hold = (i + Rand() * 0.9) * 0.045;
+                ReleaseClumpSide(ledge, x, y, weight[i] * scale, vx, vy, hold);
+            }
         }
 
         /// <summary>
@@ -1676,20 +1698,43 @@ namespace SnowEffect
 
             double taperL = lv.TaperLeft;
             double taperR = lv.TaperRight;
+            if (taperL > 0.01)
+            {
+                double peakL = 0.0;
+                int scan = Math.Min(n, (int)(60.0 / SPACING) + 1);
+                for (int i = 0; i < scan; i++) if (h[i] > peakL) peakL = h[i];
+                taperL = Math.Min(SnowLook.ShoulderRun(peakL), 0.45 * (n * SPACING));
+            }
+            if (taperR > 0.01)
+            {
+                double peakR = 0.0;
+                int scan = Math.Min(n, (int)(60.0 / SPACING) + 1);
+                for (int i = 0; i < scan; i++) if (h[n - 1 - i] > peakR) peakR = h[n - 1 - i];
+                taperR = Math.Min(SnowLook.ShoulderRun(peakR), 0.45 * (n * SPACING));
+            }
             int leftBuckets = (int)Math.Ceiling(taperL / SPACING);
             int rightBuckets = (int)Math.Ceiling(taperR / SPACING);
+            // The envelope is measured to the middle of the first bucket, so the drawn end would
+            // start a few percent above the frame and hang in the air. Re-base it on that first
+            // sample: the ridge then meets the corner at exactly zero and keeps its shape.
+            double envLeft0 = taperL > 0.01 ? SnowLook.EndEnvelope(0.5 * SPACING, taperL) : 0.0;
+            double envRight0 = taperR > 0.01 ? SnowLook.EndEnvelope(0.5 * SPACING, taperR) : 0.0;
+            if (envLeft0 > 0.98) envLeft0 = 0.98;
+            if (envRight0 > 0.98) envRight0 = 0.98;
             for (int i = 0; i < n; i++)
             {
                 double d = h[i];
                 if (taperL > 0 && i < leftBuckets)
                 {
                     double dist = (n > 1) ? (i + 0.5) * SPACING : 0;
-                    d *= SnowLook.EndEnvelope(dist, taperL);
+                    double e = SnowLook.EndEnvelope(dist, taperL);
+                    d *= Math.Max(0.0, (e - envLeft0) / (1.0 - envLeft0));
                 }
                 if (taperR > 0 && i >= n - rightBuckets)
                 {
                     double dist = (n - 1 - i + 0.5) * SPACING;
-                    d *= SnowLook.EndEnvelope(dist, taperR);
+                    double e = SnowLook.EndEnvelope(dist, taperR);
+                    d *= Math.Max(0.0, (e - envRight0) / (1.0 - envRight0));
                 }
                 if (d < 0) d = 0;
                 lv.Display[i] = d;
@@ -1790,3 +1835,4 @@ namespace SnowEffect
         }
     }
 }
+

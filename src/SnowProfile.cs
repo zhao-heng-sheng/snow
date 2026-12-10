@@ -397,10 +397,26 @@ namespace SnowEffect
         public const double CornerTaper = 28.0;
 
         /// <summary>
+        /// Run-out (DIP) of a ridge end whose peak is <paramref name="peak"/> DIP tall. A fixed
+        /// taper draws a thin ridge and a thick ridge with the same bevel, which is what makes
+        /// the end read as a cut plank; a drift ends where its own repose slope meets the sill,
+        /// so the run scales with the height (about 2x, i.e. a 30 degree tail).
+        /// </summary>
+        public static double ShoulderRun(double peak)
+        {
+            double run = 2.0 * peak;
+            if (run < 14.0) run = 14.0;
+            if (run > 96.0) run = 96.0;
+            return run;
+        }
+
+        /// <summary>
         /// Smooth 0..1 envelope for the end of a ridge: 0 at the window corner, 1 once
-        /// <paramref name="taper"/> DIP away from it. A squared smoothstep has a zero slope at
-        /// both ends, so the surface leaves the corner horizontally and joins the drift without
-        /// a visible crease. A non-positive taper disables the shaping (returns 1).
+        /// <paramref name="taper"/> DIP away from it. The run is scaled to the local height by
+        /// <see cref="ShoulderRun"/>, so a thin ridge and a thick one end with the same repose
+        /// angle instead of the same bevel; the shape itself is a filled smoothstep, which leaves
+        /// the corner and meets the drift with zero slope (no crease, no hanging lip).
+        /// A non-positive taper disables the shaping (returns 1).
         /// </summary>
         public static double EndEnvelope(double distance, double taper)
         {
@@ -408,7 +424,10 @@ namespace SnowEffect
             double u = distance / taper;
             if (u <= 0.0) return 0.0;
             if (u >= 1.0) return 1.0;
-            return u * u * (3.0 - 2.0 * u);
+            double s = u * u * (3.0 - 2.0 * u);
+            // ^0.85 fills the middle of the shoulder: the plain smoothstep leaves a long flat
+            // tongue at the corner, this reads as a rounded lobe that still starts and ends level.
+            return Math.Pow(s, 0.85);
         }
 
         /// <summary>Heat kernel of the melting cursor: (1 - u^2)^2 on |u| &lt;= 1.</summary>

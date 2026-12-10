@@ -72,7 +72,10 @@ namespace SnowEffect
         [DllImport("user32.dll")]
         public static extern int TrackPopupMenu(IntPtr hMenu, uint uFlags, int x, int y, int nReserved, IntPtr hWnd, IntPtr prcRect);
 
-        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        // SetLastError matters here: Shell_NotifyIcon is the one call whose failure mode we
+        // report in the log, and without it GetLastWin32Error returns a stale code from an
+        // unrelated earlier call (err=183/203 out of nowhere).
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern bool Shell_NotifyIcon(uint dwMessage, ref NOTIFYICONDATA lpData);
 
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
