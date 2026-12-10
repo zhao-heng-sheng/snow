@@ -1,7 +1,7 @@
 # 交接文档：下雪特效（GPU 原生重写）
 
 > 面向接管本任务的其他 AI。读完本文应能独立继续开发、验证和发布。
-> 最后更新：2026-12-09，对应分支 `feature/fx-v24`（v2.4：通透渲染 + 显示平滑 + 鼠标热场融化 + 抖落物理；v2.5：百分比积雪深度 / 落点判定 / 窗角圆肩 / 融化可调 / 托盘设置 / 落地涌浪；v2.5.1：充填速率与深度滑杆对齐；v2.5.2：满堆后两端溢出口改成零星滑落）。
+> 最后更新：2026-12-10，`master` = `feature/fx-v24` 的最新提交 `f7aebfe`（v2.4：通透渲染 + 显示平滑 + 鼠标热场融化 + 抖落物理；v2.5：百分比积雪深度 / 落点判定 / 窗角圆肩 / 融化可调 / 托盘设置 / 落地涌浪；v2.5.1：充填速率与深度滑杆对齐；v2.5.2：满堆后两端溢出口改成零星滑落；v2.5.4：雪脊给圆角让位、深度 100% 到屏高、dist 默认管理员版；v2.5.5：默认值重排、融化热区横向 1.5 倍并按可见跨度加热）。
 > 设计文档：`D:\AgentWorkspaces\snow-fx-optimize-20261209\雪效改进方案-v2.4.md`；
 > 实施与验收记录：仓库内 `docs/v2.4-implementation.md`、`docs/v2.5-implementation.md`（任务工作区同名文档 `雪效改进实施记录-v2.4.md`、`雪效改进实施记录-v2.5.md` 为完整版）。
 
@@ -14,16 +14,16 @@ v2.5 在 v2.4 之上按用户六条反馈继续改：积雪深度改成百分比
 窗沿两端 smoothstep 圆肩、融化速度/范围可调、设置入口收进托盘并修多屏缩放、抖落团块落地不再顶出雪柱。
 v2.5.1 又按 2026-12-09 的新反馈把充填速率与深度滑杆对齐，v2.5.2 再把满堆后两角的「水龙头」收成零星滑落（见 `docs/v2.5-implementation.md` 第 9、10 节；交接要点见 `docs/handover-v2.5.2.md`）。
 30 项 headless 量化验收全部通过（`harness/simcheck.exe`），窗角另有 `harness/cornerpreview.exe` 复验；
-**尚未做全屏主观验收，也尚未合并到 master**。
+**尚未做全屏主观验收；代码已全部合并进 `master` 并推送（`f7aebfe`），管理员版成品 `dist\下雪特效.exe` 也随仓库分发。**
 
 ## 1. 仓库与分支
 
 - 仓库：`https://github.com/zhao-heng-sheng/snow`
-- `master` = v2.3 稳定 GPU 版（不含 v2.4 改动）
-- `feature/fx-v24` = master + v2.4 + v2.5 全部实现（本轮），**未合并**
-- 当前工作副本在 `feature/fx-v24` 上；`dist\` 里的 exe 可能仍是旧版本，验证请用
-  `D:\AgentWorkspaces\snow-fx-optimize-20261209\harness\build-app.ps1` 输出到独立目录，
-  避免被正在运行的 `dist\下雪特效.exe` 占用文件。
+- `master` = v2.3 之后的全部实现，已快进到 `f7aebfe`（v2.5.5 + README 重写 + dist 成品）
+- `feature/fx-v24` 与 `master` 指向同一提交，后续开发直接在 `master` 上做
+- `dist\下雪特效.exe` 是**管理员版**（`app.admin.manifest`，已提交进仓库）；`dist\下雪特效-普通权限.exe` 是本机构建产物，不入库，需要时跑 `build.ps1`
+- 验证时若 `dist\下雪特效.exe` 正在运行（文件被占用），改用
+  `D:\AgentWorkspaces\snow-fx-optimize-20261209\harness\build-app.ps1` 输出到独立目录。
 
 ## 2. 目录与文件职责
 
@@ -169,7 +169,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
    - 想更碎：`CornerBankRelease` 5.0 → 6.0 / 8.0；
    - 想摊更开：`zone` 上限 90 → 140 DIP（`RelaxLedge` 内）；
    - 判据：100% 深度满堆后团块 1–3 块/s、排出 5–10 mass/s、账本误差 0.00%、`simcheck` 30 项全过。
-3. **合并到 master**：验收通过后 `git checkout master && git merge --ff-only feature/fx-v24`，重新 `build.ps1`，推送（走 Clash 代理）。
+3. ~~**合并到 master**~~ 已完成（2026-12-10，`master` = `f7aebfe`，已推送；`dist\下雪特效.exe` 管理员版已入库）。后续直接 `git push origin master`，GitHub 不通时加 `-c http.proxy=http://127.0.0.1:27827`（本机 Clash mixed 端口）。
 4. **性能与观感微调**（可选）：
    - 三层 rim 描边约占 0.3 ms；如果全屏 `frameAvgMs` 超预算，可用 `SNOW_NORIM=1` 对比后减一层或只给雪棱画光晕；
    - 主屏 1536×960@200% 尚未实测，按分块预算与 1080p 同级；
@@ -254,14 +254,14 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 ```
 项目：https://github.com/zhao-heng-sheng/snow（Windows 下雪特效，已从 Electron 重写为原生 GPU 版，C# + D3D11/D2D）
-当前工作分支：feature/fx-v24（已推送到 d045b00 = v2.5.1 + v2.5.2）
+当前分支：master（= f7aebfe，v2.5.5；README 已按原生实现重写，dist\下雪特效.exe 管理员版已入库）
 先读仓库根目录 HANDOFF.md，再读 docs/handover-v2.5.2.md（专门写给你的变更交接），
-细节看 docs/v2.5-implementation.md 第 9、10 节（v2.5.1 深度滑杆 / v2.5.2 满堆溢出口）：
-1) git checkout feature/fx-v24 && powershell -ExecutionPolicy Bypass -File .\build.ps1
+细节看 docs/v2.5-implementation.md 第 9–12 节（v2.5.1 深度滑杆 / v2.5.2 满堆溢出口 / v2.5.4 圆角与管理员版 / v2.5.5 默认值与融化热区）：
+1) git checkout master && powershell -ExecutionPolicy Bypass -File .\build.ps1
 2) 在任务目录 harness 里跑 simcheck.exe（30 项必须全过）、cornerpreview.exe、shedprobe.exe 100 120（满堆 ≈1.3 块/s）
 3) 下一步是全屏主观验收（先征得用户同意），重点看深度 100% 满堆后两端是否只剩零星滑落
 4) 需要微调时只动 SnowEngine.CornerFeedMax / CornerBankRelease / zone 三个旋钮，改完必须重跑上面三项；
    不要为了「少掉雪」去放慢坡度松弛（会让 S2/P5/P6/L3 四项失败），释放点也必须留在窗体外面
-5) 验收通过后合并 master：git checkout master && git merge --ff-only feature/fx-v24，重新 build.ps1，推送
+5) 推送：git push origin master；GitHub 直连不通时加 -c http.proxy=http://127.0.0.1:27827（本机 Clash mixed 端口）
 约束：不要打扰用户桌面，全屏测试先征得同意；验证优先用 SNOW_TEST_SMALL=1 小窗；探针编译期内联引擎源码，改引擎必须重建探针。
 ```
