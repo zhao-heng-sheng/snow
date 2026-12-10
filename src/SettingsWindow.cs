@@ -66,8 +66,8 @@ namespace SnowEffect
             Slider s2 = new Slider(); s2.Label = "下落速度"; s2.Min = 1; s2.Max = 5; s2.Step = 1; s2.Value = current.Speed; sliders.Add(s2);
             Slider s3 = new Slider(); s3.Label = "积雪深度"; s3.Min = 0; s3.Max = 100; s3.Step = 5; s3.Value = current.DepthPercent; s3.Unit = "%"; sliders.Add(s3);
             Slider s4 = new Slider(); s4.Label = "积雪累计速度"; s4.Min = 0.05; s4.Max = 1; s4.Step = 0.05; s4.Value = current.AccumulationSpeed; sliders.Add(s4);
-            Slider s5 = new Slider(); s5.Label = "融化速度"; s5.Min = 0.2; s5.Max = 3; s5.Step = 0.1; s5.Value = current.MeltSpeed; sliders.Add(s5);
-            Slider s6 = new Slider(); s6.Label = "融化范围"; s6.Min = 6; s6.Max = 40; s6.Step = 2; s6.Value = current.MeltRadius; s6.Unit = " px"; sliders.Add(s6);
+            Slider s5 = new Slider(); s5.Label = "融化速度"; s5.Min = 0.5; s5.Max = 10; s5.Step = 0.5; s5.Value = current.MeltSpeed; sliders.Add(s5);
+            Slider s6 = new Slider(); s6.Label = "融化范围"; s6.Min = 20; s6.Max = 200; s6.Step = 10; s6.Value = current.MeltRadius; s6.Unit = " px"; sliders.Add(s6);
 
             EnsureClass();
             CreateWindow();

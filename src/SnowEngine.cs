@@ -6,16 +6,16 @@ namespace SnowEffect
     /// <summary>User-tunable snow parameters.</summary>
     public class SnowSettings
     {
-        public int Size = 3;
+        public int Size = 9;
 
         /// <summary>
         /// How much snow there is, as flakes per megapixel of surface. Snow falls over an
         /// area, so the real number of flakes follows the size of the screen: one number
         /// that fits a small laptop and a large monitor.
         /// </summary>
-        public int Quantity = 300;
+        public int Quantity = 100;
 
-        public int Speed = 2;
+        public int Speed = 1;
 
         /// <summary>
         /// How deep the snow may pile up, in percent (0 = no snow, 100 = the deepest drift the
@@ -26,18 +26,18 @@ namespace SnowEffect
         public int DepthPercent = 40;
 
         /// <summary>How fast the snow piles up.</summary>
-        public double AccumulationSpeed = 0.2;
+        public double AccumulationSpeed = 0.1;
 
         /// <summary>
         /// Multiplier of the cursor melting rate (1.0 = the v2.4 speed). Exposed in the settings
         /// window because how fast snow gives way to a warm cursor is a matter of taste.
         /// </summary>
-        public double MeltSpeed = 1.0;
+        public double MeltSpeed = 4.0;
 
         /// <summary>
         /// Radius the cursor heats, in DIP. Larger means a wider patch of snow gives way.
         /// </summary>
-        public double MeltRadius = 20.0;
+        public double MeltRadius = 80.0;
 
         public SnowSettings Clone()
         {
@@ -264,7 +264,13 @@ namespace SnowEffect
         public const double HeatRise = 0.35;
         public const double HeatTau = 0.45;
         public const double HeatMax = 1.5;
-        public const double MeltRate = 700.0;
+        // Snow depth (DIP) melted per second at full heat, per unit of the melt-speed
+        // setting. Calibrated against the default speed of 4 on the default 80 DIP radius:
+        // 440 DIP/s at the centre, which clears a 40% ridge in about half a second (the wide
+        // patch lets the neighbours slump in as well, so the centre empties twice as fast as
+        // the raw rate suggests). The whole 0.5..10 range stays useful: 60 DIP/s is a slow
+        // drizzle of melt water, 1200 DIP/s is as fast as an eraser without looking like one.
+        public const double MeltRate = 110.0;
         public const double WetTau = 0.35;
         public const double WetPerMelt = 0.5;
         public const double WetMax = 2.5;
@@ -300,12 +306,12 @@ namespace SnowEffect
         public const double DepthEase = 0.12;
 
         /// <summary>Allowed range of the melt speed multiplier (see <see cref="SnowSettings.MeltSpeed"/>).</summary>
-        public const double MeltSpeedMin = 0.2;
-        public const double MeltSpeedMax = 3.0;
+        public const double MeltSpeedMin = 0.5;
+        public const double MeltSpeedMax = 10.0;
 
         /// <summary>Allowed range of the cursor heat radius (DIP, see <see cref="SnowSettings.MeltRadius"/>).</summary>
-        public const double MeltRadiusMin = 6.0;
-        public const double MeltRadiusMax = 40.0;
+        public const double MeltRadiusMin = 20.0;
+        public const double MeltRadiusMax = 200.0;
 
         /// <summary>
         /// How deep the snow may pile up (DIP). Taken from the settings, so the depth of the
@@ -559,6 +565,9 @@ namespace SnowEffect
             // Resting on the snow is a slow melt; moving the cursor keeps feeding it heat.
             double power = 0.15 + 0.07 * Math.Min(1.0, speed / 600.0);
             double meltRadius = MeltRadiusEffective;
+            // The heated patch is an ellipse: wider along the sill than it is tall down the face.
+            double meltHalfWidth = meltRadius * SnowLook.MeltWidthFactor;
+            double meltHalfHeight = meltRadius * SnowLook.MeltHeightFactor;
 
             // Ground drift near the cursor.
             if (GroundHeat != null && GroundHeat.Length == SnowHeight.Length && SnowHeight.Length > 1)
@@ -567,15 +576,15 @@ namespace SnowEffect
                 if (idx >= 0 && idx < SnowHeight.Length)
                 {
                     double snowY = Height - SnowHeight[idx];
-                    if (y > snowY - meltRadius && y < Height + 10)
+                    if (y > snowY - meltHalfHeight && y < Height + 10)
                     {
-                        int radius = (int)Math.Ceiling(meltRadius / SPACING) + 1;
+                        int radius = (int)Math.Ceiling(meltHalfWidth / SPACING) + 1;
                         int from = Math.Max(0, idx - radius);
                         int to = Math.Min(SnowHeight.Length, idx + radius + 1);
                         for (int i = from; i < to; i++)
                         {
                             double bucketX = (i + 0.5) * SPACING;
-                            double kernel = SnowLook.MeltKernel((bucketX - x) / meltRadius);
+                            double kernel = SnowLook.MeltKernel((bucketX - x) / meltHalfWidth);
                             if (kernel <= 0) continue;
                             GroundHeat[i] += power * kernel * dt / HeatRise;
                             if (GroundHeat[i] > HeatMax) GroundHeat[i] = HeatMax;
@@ -593,15 +602,19 @@ namespace SnowEffect
                 int idx = (int)Math.Floor((x - lv.Left) / SPACING);
                 if (idx < 0 || idx >= lv.Heights.Length) continue;
                 double top = lv.Top - lv.Heights[idx] * 0.5;
-                if (Math.Abs(y - top) > 30) continue;
+                if (Math.Abs(y - top) > meltHalfHeight) continue;
 
-                int radius = (int)Math.Ceiling(meltRadius / SPACING) + 1;
+                int radius = (int)Math.Ceiling(meltHalfWidth / SPACING) + 1;
                 int from = Math.Max(0, idx - radius);
                 int to = Math.Min(lv.Heights.Length, idx + radius + 1);
                 for (int i = from; i < to; i++)
                 {
                     double bucketX = lv.Left + (i + 0.5) * SPACING;
-                    double kernel = SnowLook.MeltKernel((bucketX - x) / meltRadius);
+                    // Only the part of the sill the user can actually see can be warmed: the rest
+                    // is behind another window, so a cursor hovering over that window has no
+                    // business melting snow it is not touching.
+                    if (!lv.ContainsX(bucketX)) continue;
+                    double kernel = SnowLook.MeltKernel((bucketX - x) / meltHalfWidth);
                     if (kernel <= 0) continue;
                     lv.Heat[i] += power * kernel * dt / HeatRise;
                     if (lv.Heat[i] > HeatMax) lv.Heat[i] = HeatMax;

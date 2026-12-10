@@ -462,6 +462,20 @@ namespace SnowEffect
             return w * w;
         }
 
+        /// <summary>
+        /// Horizontal reach of the cursor heat, as a multiple of the "融化范围" setting. A warm
+        /// cursor melts a wide, shallow patch rather than a disc: the snow gives way along the
+        /// sill before it does straight down the face.
+        /// </summary>
+        public const double MeltWidthFactor = 1.5;
+
+        /// <summary>
+        /// Vertical reach of the cursor heat, as a multiple of the setting. Together with
+        /// <see cref="MeltWidthFactor"/> it makes the heated patch an ellipse that is half again
+        /// as wide as it is tall.
+        /// </summary>
+        public const double MeltHeightFactor = 0.6;
+
         /// <summary>Deterministic 0..1 hash used for glint anchors and jitter.</summary>
         public static double Hash01(int a, int b)
         {

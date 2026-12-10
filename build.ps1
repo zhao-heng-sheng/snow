@@ -21,40 +21,55 @@ if ($sources.Count -eq 0) { throw 'No source files found under src\ .' }
 # code page unless they carry a UTF-8 BOM, so a literal here would be mangled into garbage on
 # a non-UTF-8 system. Spelling the name out as code points keeps the script pure ASCII and
 # produces the same file name everywhere.
-$exeName = (-join @([char]0x4E0B, [char]0x96EA, [char]0x7279, [char]0x6548)) + '.exe'
-$exePath = Join-Path $dist $exeName
+$baseName = (-join @([char]0x4E0B, [char]0x96EA, [char]0x7279, [char]0x6548))
+$suffix = '-' + (-join @([char]0x666E, [char]0x901A, [char]0x6743, [char]0x9650))
 $iconPath = Join-Path $root 'snow.ico'
-$manifestPath = Join-Path $root 'app.manifest'
 
-$cscArgs = @(
-    '/nologo',
-    '/target:winexe',
-    '/unsafe',
-    '/optimize+',
-    '/platform:x64',
-    ('/out:' + $exePath),
-    ('/win32icon:' + $iconPath),
-    ('/win32manifest:' + $manifestPath),
-    ('/resource:' + $iconPath + ',snow.ico'),
-    '/r:System.dll',
-    '/r:System.Drawing.dll'
+# Two builds from the same sources:
+#   * the default executable asks for administrator rights, so it can draw the snow on top
+#     of windows that belong to elevated apps as well;
+#   * the portable one runs as the logged-in user and needs no elevation at all.
+$targets = @(
+    @{ Exe = ($baseName + '.exe'); Manifest = 'app.admin.manifest' },
+    @{ Exe = ($baseName + $suffix + '.exe'); Manifest = 'app.manifest' }
 )
+
 $sharpDx = @('SharpDX.dll', 'SharpDX.Mathematics.dll', 'SharpDX.DXGI.dll', 'SharpDX.Direct2D1.dll', 'SharpDX.Direct3D11.dll', 'SharpDX.DirectComposition.dll')
-foreach ($dll in $sharpDx) {
-    $dllPath = Join-Path $root ('lib\' + $dll)
-    if (-not (Test-Path $dllPath)) { throw ('Missing GPU dependency: ' + $dllPath) }
-    $cscArgs += ('/r:' + $dllPath)
+
+foreach ($target in $targets) {
+    $exePath = Join-Path $dist $target.Exe
+    $manifestPath = Join-Path $root $target.Manifest
+    if (-not (Test-Path $manifestPath)) { throw ('Missing manifest: ' + $manifestPath) }
+
+    $cscArgs = @(
+        '/nologo',
+        '/target:winexe',
+        '/unsafe',
+        '/optimize+',
+        '/platform:x64',
+        ('/out:' + $exePath),
+        ('/win32icon:' + $iconPath),
+        ('/win32manifest:' + $manifestPath),
+        ('/resource:' + $iconPath + ',snow.ico'),
+        '/r:System.dll',
+        '/r:System.Drawing.dll'
+    )
+    foreach ($dll in $sharpDx) {
+        $dllPath = Join-Path $root ('lib\' + $dll)
+        if (-not (Test-Path $dllPath)) { throw ('Missing GPU dependency: ' + $dllPath) }
+        $cscArgs += ('/r:' + $dllPath)
+    }
+    $cscArgs += $sources
+
+    & $csc @cscArgs
+    if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
 }
-$cscArgs += $sources
 
-& $csc @cscArgs
-if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
-
-# Ship the managed GPU bindings next to the executable.
+# Ship the managed GPU bindings next to the executables.
 foreach ($dll in $sharpDx) {
     Copy-Item (Join-Path $root ('lib\' + $dll)) (Join-Path $dist $dll) -Force
 }
 
 Write-Host ''
-Write-Host ('Built: ' + $exePath)
+Write-Host ('Built into: ' + $dist)
 Get-ChildItem $dist | Format-Table Name, Length, LastWriteTime -AutoSize
