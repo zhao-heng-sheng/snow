@@ -397,6 +397,27 @@ namespace SnowEffect
         public const double CornerTaper = 28.0;
 
         /// <summary>
+        /// Gap (DIP) kept clear at an end of a window edge whose rounded corner is on screen.
+        /// Windows 11 rounds the top corners; snow that runs all the way to the edge hangs over
+        /// the radius, above the glass, and reads as a plank laid across the corner. The gap is
+        /// DIP, so it stays the same physical size on a scaled display.
+        /// </summary>
+        public const double CornerInset = 12.0;
+
+        /// <summary>
+        /// Pulls the ends of a window edge in by <see cref="CornerInset"/> where the window's
+        /// rounded corner is on screen. An end that runs off the screen keeps its full extent:
+        /// there is no corner to clear and the snow continues past the border. A very narrow
+        /// window keeps its width, otherwise the inset would eat the whole ridge.
+        /// </summary>
+        public static void InsetCorners(ref double left, ref double right, bool cornerLeft, bool cornerRight)
+        {
+            if (right - left <= CornerInset * 4.0) return;
+            if (cornerLeft) left += CornerInset;
+            if (cornerRight) right -= CornerInset;
+        }
+
+        /// <summary>
         /// Run-out (DIP) of a ridge end whose peak is <paramref name="peak"/> DIP tall. A fixed
         /// taper draws a thin ridge and a thick ridge with the same bevel, which is what makes
         /// the end read as a cut plank; a drift ends where its own repose slope meets the sill,
@@ -406,7 +427,10 @@ namespace SnowEffect
         {
             double run = 2.0 * peak;
             if (run < 14.0) run = 14.0;
-            if (run > 96.0) run = 96.0;
+            // The 96 DIP ceiling is a floor for thin ridges, not a bevel for drifts that grew into
+            // the depth slider's tall end: at 100% a 600 DIP wall ended on a 96 DIP cliff.
+            double cap = peak > 48.0 ? 1.6 * peak : 96.0;
+            if (run > cap) run = cap;
             return run;
         }
 

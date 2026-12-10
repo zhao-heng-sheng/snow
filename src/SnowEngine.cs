@@ -273,10 +273,18 @@ namespace SnowEffect
         public const double DropGravity = 0.06;     // per frame^2
 
         /// <summary>
-        /// Depth of a 100 % snow cover (DIP). The settings slider reads as a percentage, and
-        /// this is what 100 % means physically; 40 % is the old v2.4 default of 16 DIP.
+        /// The slider position where the depth curve leaves the tuned v2.4 ramp: below it the
+        /// cover grows linearly from 0 to <see cref="DepthRefDip"/> DIP, above it the cover grows
+        /// geometrically until 100 % is allowed to bury the whole screen (see
+        /// <see cref="MaxDepth"/>).
         /// </summary>
-        public const double DepthMaxDip = 40.0;
+        public const double DepthKneePercent = 40.0;
+
+        /// <summary>
+        /// Largest deposit multiplier one landing flake gets. A screen-high cover needs a lot of
+        /// snow per flake to be reachable at all, but no single flake may teleport a column.
+        /// </summary>
+        public const double AccretionStrideMax = 24.0;
 
         /// <summary>
         /// The depth the per-flake deposit rate was tuned at (the v2.4 default of 16 DIP). A
@@ -301,14 +309,20 @@ namespace SnowEffect
 
         /// <summary>
         /// How deep the snow may pile up (DIP). Taken from the settings, so the depth of the
-        /// ridge and of the ground drift follow the same slider.
+        /// ridge and of the ground drift follow the same slider. Up to
+        /// <see cref="DepthKneePercent"/> the slider keeps the tuned v2.4 ramp (40 % = 16 DIP);
+        /// above the knee it grows geometrically, so 100 % means a cover as tall as the screen
+        /// instead of the old 40 DIP cap.
         /// </summary>
         public double MaxDepth
         {
             get
             {
                 double pct = SnowLook.Clamp(Settings.DepthPercent, 0.0, 100.0);
-                return DepthMaxDip * pct / 100.0;
+                if (pct <= DepthKneePercent) return DepthRefDip * pct / DepthKneePercent;
+                double top = Height > DepthRefDip * 2.0 ? Height : DepthRefDip * 2.0;
+                double t = (pct - DepthKneePercent) / (100.0 - DepthKneePercent);
+                return DepthRefDip * Math.Pow(top / DepthRefDip, t);
             }
         }
 
@@ -322,6 +336,7 @@ namespace SnowEffect
             get
             {
                 double stride = MaxDepth / DepthRefDip;
+                if (stride > AccretionStrideMax) stride = AccretionStrideMax;
                 return stride > 1.0 ? stride : 1.0;
             }
         }
@@ -1576,10 +1591,22 @@ namespace SnowEffect
             Particles.Add(p);
         }
 
-        /// <summary>Upper bound of the ground drift (DIP), the same rule both paths assume.</summary>
+        /// <summary>
+        /// Upper bound of the ground drift (DIP), the same rule both paths assume. Below the
+        /// depth knee the drift stops at the smaller of 18 % of the screen and four ridge depths;
+        /// above it the ceiling is lifted all the way to the screen height, so a 100 % cover can
+        /// bury the desktop instead of dying at a tenth of the screen.
+        /// </summary>
         public double GroundLimit
         {
-            get { return Math.Min(Height * 0.18, MaxDepth * 4.0); }
+            get
+            {
+                double deep = Math.Min(Height * 0.18, MaxDepth * 4.0);
+                double pct = SnowLook.Clamp(Settings.DepthPercent, 0.0, 100.0);
+                if (pct <= DepthKneePercent) return deep;
+                double t = (pct - DepthKneePercent) / (100.0 - DepthKneePercent);
+                return deep + (Height - deep) * t;
+            }
         }
 
         /// <summary>

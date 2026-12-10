@@ -224,7 +224,7 @@ namespace SnowEffect
                 if (y < minTop) minTop = y;
             }
 
-            double limit = Math.Min(Height * 0.18, engine.MaxDepth * 4.0);
+            double limit = engine.GroundLimit;
             double depth = Math.Max(Height - minTop, 0.5 * limit);
             if (depth < 0.1) depth = 0.1;
             FillColumns(0, Width - 1, Height, Height, depth);
@@ -264,6 +264,13 @@ namespace SnowEffect
                     int last = (int)Math.Floor(x1);
                     if (first < 0) first = 0;
                     if (last > Width - 1) last = Width - 1;
+                    // Only the ends that sit at the ridge itself fade out. Where the piece stops
+                    // because another window covers it, the cut stays sharp and the neighbour's own
+                    // cap hides the seam. The ends near the corners fade instead of ending on a
+                    // 6 DIP step just outside the rounded frame.
+                    double fade = Math.Min(24.0, (x1 - x0) * 0.25);
+                    bool fadeL = fade > 0.5 && Math.Abs(x0 - view.Left) < 1.0;
+                    bool fadeR = fade > 0.5 && Math.Abs(x1 - view.Right) < 1.0;
                     for (int x = first; x <= last; x++)
                     {
                         while (p < count - 2 && samplesX[p + 1] <= x) p++;
@@ -272,6 +279,26 @@ namespace SnowEffect
                         double t = (sx1 > sx0) ? (x - sx0) / (sx1 - sx0) : 0;
                         double y = sy0 + (sy1 - sy0) * t;
                         if (y < 0) y = 0;
+                        if (fadeL || fadeR)
+                        {
+                            double d = double.MaxValue;
+                            if (fadeL) d = x - x0;
+                            if (fadeR && x1 - x < d) d = x1 - x;
+                            if (d < fade)
+                            {
+                                double e = d / fade;
+                                e = e * e * (3 - 2 * e);
+                                y = view.Top - (view.Top - y) * e;
+                            }
+                        }
+                        // A column whose snow has faded to nothing draws no skirt: otherwise the
+                        // ridge would leave a hairline of white along the sill all the way to the
+                        // window corner, which is exactly the edge the inset is meant to clear.
+                        if (view.Top - y < 0.35)
+                        {
+                            top[x] = Height + 10.0;
+                            continue;
+                        }
                         top[x] = y;
                     }
 

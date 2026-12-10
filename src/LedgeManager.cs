@@ -103,9 +103,15 @@ namespace SnowEffect
                 // Rounded shoulders only where the real corner of the window is on screen: an
                 // edge that runs off the screen keeps its full height, otherwise the snow would
                 // visibly thin out at the border where it actually continues.
+                bool cornerLeft = l > bounds.Left + 1;
+                bool cornerRight = r < bounds.Right - 1;
                 double taper = SnowLook.CornerTaper;
-                double taperLeft = (l > bounds.Left + 1) ? taper : 0.0;
-                double taperRight = (r < bounds.Right - 1) ? taper : 0.0;
+                double taperLeft = cornerLeft ? taper : 0.0;
+                double taperRight = cornerRight ? taper : 0.0;
+
+                // The window corner is rounded, so a ridge that reaches the edge hangs over the
+                // radius and above the glass: leave the corner clear and start the snow inside.
+                SnowLook.InsetCorners(ref left, ref right, cornerLeft, cornerRight);
 
                 if (!state.Known)
                 {
@@ -184,8 +190,16 @@ namespace SnowEffect
                 int a = Math.Max(src[i], bounds.Left);
                 int b = Math.Min(src[i + 1], bounds.Right);
                 if (b <= a) continue;
-                spanScratch.Add((a - bounds.X) / scale);
-                spanScratch.Add((b - bounds.X) / scale);
+                // The unsheltered part of the edge is clamped to the ridge itself: the ends are
+                // kept clear of the rounded corners (see InsetCorners), and a span that ran on to
+                // the frame would paint snow over that gap again.
+                double l = (a - bounds.X) / scale;
+                double r = (b - bounds.X) / scale;
+                if (l < view.Left) l = view.Left;
+                if (r > view.Right) r = view.Right;
+                if (r - l < 0.5) continue;
+                spanScratch.Add(l);
+                spanScratch.Add(r);
             }
 
             int pairs = spanScratch.Count / 2;

@@ -66,7 +66,7 @@ namespace SnowEffect
         /// <summary>Upper bound of the ground drift, same rule the physics uses (DIP).</summary>
         private double GroundLimit
         {
-            get { return Math.Min(dipHeight * 0.18, Engine.MaxDepth * 4.0); }
+            get { return Engine.GroundLimit; }
         }
 
         public SnowEngine Engine;
