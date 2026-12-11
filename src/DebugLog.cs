@@ -14,6 +14,9 @@ namespace SnowEffect
         private static readonly string LogPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "snow-effect.log");
         private static readonly bool Verbose = Environment.GetEnvironmentVariable("SNOW_DEBUG") == "1";
 
+        /// <summary>True when SNOW_DEBUG=1, so callers can skip building verbose messages.</summary>
+        public static bool Enabled { get { return Verbose; } }
+
         public static void Write(string message)
         {
             if (!Verbose) return;

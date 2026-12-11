@@ -286,3 +286,18 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 5) 推送：git push origin master；GitHub 直连不通时加 -c http.proxy=http://127.0.0.1:27827（本机 Clash mixed 端口）
 约束：不要打扰用户桌面，全屏测试先征得同意；验证优先用 SNOW_TEST_SMALL=1 小窗；探针编译期内联引擎源码，改引擎必须重建探针。
 ```
+
+## 11. v2.5.8：三屏卡顿的定位与修法（2026-12-11）
+
+用户报「多屏时每隔几秒卡一下」。结论与证据：
+
+1. **卡顿不在模拟里**。给 `SNOW_DEBUG=1` 加了 `spike`（单帧 >15 ms 时逐屏打印 sim / render / endDraw / present）和 `hitch`（帧间 >40 ms 打印 `gap`、GC 次数、堆大小）。一次 90 秒采样里 19 次 spike、57 个 overlay 帧的分阶段合计是 `sim=63 ms, render=703 ms, endDraw=513 ms, present=205 ms` —— 时间全在 D2D 刷新与 DXGI 提交，模拟只有 63 ms。
+2. **每帧提交三块屏是根因**。`Present(0)` 一帧往 DWM 递三张 3072×1920 / 1920×1080 的合成面，Intel Iris Xe 顶不住，DXGI 队列满了就阻塞我们的线程，表现就是一串 40–400 ms 的停顿；三块屏同时同步提交更糟。
+3. **对照数据（单实例、各 60–90 秒）**：只画 40×40 小方块 → 0 次 hitch；`SNOW_NOTHROTTLE=1`（关隔帧）→ 40 次 hitch、最差 1297 ms；`SNOW_VSYNC=1`（Present 间隔 1）→ 188–202 次 hitch、最差 759–927 ms。异步提交 + 次屏隔帧 + 过载降帧 → 三轮 90 秒全 0 次 hitch、0–2 次 spike、CPU ≈ 8%。
+4. **改了什么**：
+   - `GpuOverlayWindow.Render()`：次屏按 `StaggerIndex` 相位隔帧提交（每帧最多两块屏）；`costEma = endDraw + present` 的滑动均值 >6 ms 时该屏降到 30 fps（<3 ms 恢复），整体由 `SNOW_NOTHROTTLE=1` 关闭。
+   - `Program.cs`：600 帧那条 `GC.Collect(2, ...)` 改成只在堆 >64 MB 时才做（原来每 10 秒无条件 gen2，而且它在帧耗时统计之后执行，所以旧日志完全看不到这段停顿）。
+   - `Program.cs` 建 overlay 时判断主屏（`bounds` 跨 0,0）并分配 `StaggerIndex`，日志新增 `presSkip=`。
+   - 保留 `SNOW_VSYNC=1` 作为排查开关，**默认必须异步**。
+5. **验收方式**（任务目录 `D:\AgentWorkspaces\snow-fx-optimize-20261209`）：`one.ps1 -Seconds 90 -Label xx [-EnvPairs 'SNOW_NOTHROTTLE=1']` 跑单实例，输出 `hitches` / `worstGap` / `frameSpikes` / CPU；`diagperf\dwmprobe\DwmProbe.exe`（DwmFlush 探针）用来看合成器有没有 stall。判定标准：90 秒 0 次 hitch、worstGap=0、CPU ≤10%。
+6. **注意事项**：`下雪特效.exe` 带管理员清单，中权限 shell 杀不掉，测量一律用 `下雪特效-普通权限.exe`；用户自己可能已经开着提权实例，占着单实例互斥量，新实例会走 `second instance` 直接退出，测出来的 `cpu=exited` 就是这个原因。

@@ -31,6 +31,7 @@ namespace SnowEffect
         private double frameAccumMs;
         private double frameMaxMs;
         private double trackerMs;
+        private long lastFrameStart;
         private readonly Stopwatch frameWatch = new Stopwatch();
         private Thread renderThread;
         private volatile bool running = true;
@@ -116,6 +117,25 @@ namespace SnowEffect
                 long now = clock.ElapsedTicks;
                 if (now >= nextFrame)
                 {
+                    // A stall that lands between frames (a gen2 collection, a DWM hiccup,
+                    // the disk) never shows up inside RenderFrame, but the animation still
+                    // freezes for that long. Record the gap so it can't hide.
+                    if (DebugLog.Enabled)
+                    {
+                        if (lastFrameStart != 0)
+                        {
+                            double gapMs = (now - lastFrameStart) * 1000.0 / Stopwatch.Frequency;
+                            if (gapMs > 40.0)
+                            {
+                                DebugLog.Write("hitch gap=" + gapMs.ToString("F1") +
+                                    " f=" + frames +
+                                    " gc=" + GC.CollectionCount(0) + "/" + GC.CollectionCount(1) + "/" + GC.CollectionCount(2) +
+                                    " heapMB=" + (GC.GetTotalMemory(false) / (1024 * 1024)) +
+                                    " presSkip=" + SkippedPresents());
+                            }
+                        }
+                        lastFrameStart = now;
+                    }
                     nextFrame += frameTicks;
                     if (nextFrame < now) nextFrame = now + frameTicks;
                     try
@@ -168,17 +188,43 @@ namespace SnowEffect
             frameAccumMs += frameMs;
             if (frameMs > frameMaxMs) frameMaxMs = frameMs;
 
+            // One line per slow frame so a stall can be pinned to simulation, drawing,
+            // the D2D flush or the DXGI commit instead of the whole frame.
+            if (frameMs > 15.0 && DebugLog.Enabled)
+            {
+                System.Text.StringBuilder sb = new System.Text.StringBuilder();
+                sb.Append("spike f=").Append(frames).Append(" ms=").Append(frameMs.ToString("F1"));
+                lock (sync)
+                {
+                    for (int i = 0; i < overlays.Count && i < 4; i++)
+                    {
+                        GpuOverlayWindow g = overlays[i] as GpuOverlayWindow;
+                        if (g == null) continue;
+                        sb.Append(" ov").Append(i)
+                          .Append("[sim=").Append(g.SimMs.ToString("F1"))
+                          .Append(" render=").Append(g.RenderMs.ToString("F1"))
+                          .Append(" endDraw=").Append(g.EndDrawMs.ToString("F1"))
+                          .Append(" present=").Append(g.PresentMs.ToString("F1"))
+                          .Append(i == 0 ? (g.IsPrimary ? " main]" : " sec]") : "]");
+                    }
+                }
+                DebugLog.Write(sb.ToString());
+            }
+
             if (frames % 600 == 0)
             {
-                // Reclaim the managed wrappers the draw calls leave behind. A non blocking
-                // collection keeps the frame rate smooth: a forced gen2 collection would show
-                // up as a short freeze every ten seconds.
-                GC.Collect(2, GCCollectionMode.Optimized, false);
+                // Reclaim the managed wrappers the draw calls leave behind, but only when
+                // the heap actually grew. A forced gen2 collection every ten seconds
+                // suspends the render thread and reads as a regular, felt hitch.
+                if (GC.GetTotalMemory(false) > 64L * 1024 * 1024)
+                {
+                    GC.Collect(2, GCCollectionMode.Optimized, false);
+                }
                 DebugLog.Write("frames=" + frames +
                     " frameAvgMs=" + (frameAccumMs / 600.0).ToString("F2") +
                     " frameMaxMs=" + frameMaxMs.ToString("F2") +
                     " trackerMs=" + trackerMs.ToString("F2") +
-                    " overlays=" + overlays.Count);
+                    " overlays=" + overlays.Count + " presSkip=" + SkippedPresents());
                 frameAccumMs = 0;
                 frameMaxMs = 0;
             }
@@ -240,10 +286,16 @@ namespace SnowEffect
                 try
                 {
                     int gpuSeed = ReadSeed();
+                    int secondary = 0;
                     foreach (MonitorInfo m in monitors)
                     {
                         DebugLog.Write("gpu monitor bounds=" + m.Bounds + " dpi=" + m.Dpi + " systemDpi=" + systemDpi);
-                        overlays.Add(new GpuOverlayWindow(gpu, windowTracker, m.Bounds, m.Dpi, systemDpi, settings, gpuSeed++));
+                        GpuOverlayWindow window = new GpuOverlayWindow(gpu, windowTracker, m.Bounds, m.Dpi, systemDpi, settings, gpuSeed++);
+                        bool primary = m.Bounds.X <= 0 && m.Bounds.Y <= 0 &&
+                            m.Bounds.X + m.Bounds.Width > 0 && m.Bounds.Y + m.Bounds.Height > 0;
+                        window.IsPrimary = primary;
+                        window.StaggerIndex = primary ? -1 : secondary++;
+                        overlays.Add(window);
                     }
                     lastMonitorSignature = Signature(monitors);
                     return;
@@ -436,6 +488,21 @@ namespace SnowEffect
                     gpu = null;
                 }
             }
+        }
+
+        /// <summary>Frames the secondary overlays held back since start, for the periodic log.</summary>
+        private long SkippedPresents()
+        {
+            long total = 0;
+            lock (sync)
+            {
+                for (int i = 0; i < overlays.Count; i++)
+                {
+                    GpuOverlayWindow g = overlays[i] as GpuOverlayWindow;
+                    if (g != null) total += g.SkippedPresents;
+                }
+            }
+            return total;
         }
     }
 

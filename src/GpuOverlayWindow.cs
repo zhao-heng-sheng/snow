@@ -55,10 +55,16 @@ namespace SnowEffect
         private readonly bool noGlint = Environment.GetEnvironmentVariable("SNOW_NOGLINT") == "1";
         private readonly bool noWet = Environment.GetEnvironmentVariable("SNOW_NOWET") == "1";
         private readonly bool noRim = Environment.GetEnvironmentVariable("SNOW_NORIM") == "1";
+        private readonly bool noThrottle = Environment.GetEnvironmentVariable("SNOW_NOTHROTTLE") == "1";
+        private readonly bool syncPresent = Environment.GetEnvironmentVariable("SNOW_VSYNC") == "1";
 
         private int renderCount;
         private double simMs;
         private double renderMs;
+        private double presentMs;
+        private double endDrawMs;
+        private double costEma;
+        private bool overloaded;
         private double surfaceCacheMs;
         private int chunksRebuilt;
         private double maxChunkAgeMs;
@@ -70,6 +76,21 @@ namespace SnowEffect
         }
 
         public SnowEngine Engine;
+
+        /// <summary>
+        /// The overlay on the primary monitor keeps the full frame rate. The others present on
+        /// every other frame, phases offset, so one frame never commits more than two surfaces.
+        /// </summary>
+        public bool IsPrimary;
+
+        /// <summary>Phase among the secondary overlays; -1 means present every frame.</summary>
+        public int StaggerIndex = -1;
+
+        private long frameNo;
+        private long skippedPresents;
+
+        /// <summary>Frames this overlay skipped to keep the per-frame commit count at two.</summary>
+        public long SkippedPresents { get { return skippedPresents; } }
 
         public GdiRectangle Bounds { get { return bounds; } }
         public double Scale { get { return scale; } }
@@ -129,6 +150,7 @@ namespace SnowEffect
 
         public void Update(double cursorX, double cursorY)
         {
+            frameNo++;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             ledgeManager.Sync();
             double localX = (cursorX - bounds.X) / scale;
@@ -150,6 +172,20 @@ namespace SnowEffect
 
         private void Render()
         {
+            // Two independent reasons to sit a frame out, both about how many surfaces
+            // reach DWM per frame and how much GPU time each one already costs.
+            // 1. Secondary monitors take every other frame, phased, so a frame commits at
+            //    most two surfaces instead of three.
+            // 2. Any overlay whose flush plus commit already costs real GPU time drops to
+            //    30 fps until it settles again, which keeps a saturated integrated GPU
+            //    from turning into visible stutter everywhere else on the desktop.
+            int phase = StaggerIndex > 0 ? StaggerIndex : 0;
+            if (!noThrottle && frameNo > 0 && ((frameNo + phase) & 1) != 0 && (StaggerIndex >= 0 || overloaded))
+            {
+                skippedPresents++;
+                return;
+            }
+
             D2D1.DeviceContext ctx = gpu.Context;
             renderCount++;
             ctx.Target = target;
@@ -164,7 +200,7 @@ namespace SnowEffect
                 ctx.FillRectangle(new RawRectangleF(0, 0, 40, 40), dbg);
                 dbg.Opacity = 0.9f;
                 ctx.EndDraw();
-                swapChain.Present(0, DXGI.PresentFlags.None);
+                swapChain.Present(syncPresent ? 1 : 0, DXGI.PresentFlags.None);
                 return;
             }
 
@@ -188,7 +224,10 @@ namespace SnowEffect
             surfaceCacheMs = (c1 - c0) / hz;
             chunksRebuilt = budget.Rebuilt;
 
+            long e0 = System.Diagnostics.Stopwatch.GetTimestamp();
             ctx.EndDraw();
+            long e1 = System.Diagnostics.Stopwatch.GetTimestamp();
+            endDrawMs = (e1 - e0) / hz;
             if (renderCount % 120 == 0)
             {
                 int withSnow = 0;
@@ -222,8 +261,29 @@ namespace SnowEffect
                     " rebuilt=" + chunksRebuilt + " maxChunkAgeMs=" + maxChunkAgeMs.ToString("F2") +
                     " surfaceCacheMs=" + surfaceCacheMs.ToString("F2") + " capAge=" + CapMaxAge().ToString("F2") + " gRB=" + (groundCache == null ? 0 : groundCache.LastRebuildMs).ToString("F2") + " gDR=" + (groundCache == null ? 0 : groundCache.LastDrawMs).ToString("F2") + " cRB=" + CacheTiming(true).ToString("F2") + " cDR=" + CacheTiming(false).ToString("F2") + " groundChunks[" + (groundCache == null ? "null" : groundCache.Describe()) + "]" + summary.ToString());
             }
-            swapChain.Present(0, DXGI.PresentFlags.None);
+            long p0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            swapChain.Present(syncPresent ? 1 : 0, DXGI.PresentFlags.None);
+            presentMs = (System.Diagnostics.Stopwatch.GetTimestamp() - p0) / hz;
+
+            // Flush plus commit is what actually waits on the GPU. Track it so a monitor
+            // that cannot keep up lowers its own rate instead of dragging the desktop down.
+            double cost = endDrawMs + presentMs;
+            costEma = costEma == 0.0 ? cost : costEma * 0.9 + cost * 0.1;
+            if (costEma > 6.0) overloaded = true;
+            else if (costEma < 3.0) overloaded = false;
         }
+
+        /// <summary>Simulation milliseconds for the last Update, for the stall report.</summary>
+        public double SimMs { get { return simMs; } }
+
+        /// <summary>Draw milliseconds for the last Update, includes EndDraw and Present.</summary>
+        public double RenderMs { get { return renderMs; } }
+
+        /// <summary>Milliseconds D2D spent flushing the batch in the last frame.</summary>
+        public double EndDrawMs { get { return endDrawMs; } }
+
+        /// <summary>Milliseconds DXGI spent in Present in the last frame.</summary>
+        public double PresentMs { get { return presentMs; } }
 
         /// <summary>
         /// A soft dark band under every visible ridge. Without it the snow reads as a sticker

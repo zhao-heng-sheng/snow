@@ -6,7 +6,7 @@
 
 ## 直接运行
 
-到 [Releases](https://github.com/zhao-heng-sheng/snow/releases/latest) 下载 **`SnowEffect-v2.5.7.exe`**（管理员版）或 `SnowEffect-v2.5.7-noelevation.exe`（普通权限版）双击即可，单文件 1.65 MB：SharpDX 绑定已内嵌，不需要安装、也不需要额外 DLL。首次运行可能被 SmartScreen 拦一下（未做代码签名），选“更多信息 → 仍要运行”。
+到 [Releases](https://github.com/zhao-heng-sheng/snow/releases/latest) 下载 **`SnowEffect-v2.5.8.exe`**（管理员版）或 `SnowEffect-v2.5.8-noelevation.exe`（普通权限版）双击即可，单文件 1.65 MB：SharpDX 绑定已内嵌，不需要安装、也不需要额外 DLL。首次运行可能被 SmartScreen 拦一下（未做代码签名），选“更多信息 → 仍要运行”。
 
 不想下载？**[在线效果页](https://zhao-heng-sheng.github.io/snow/)** 用 canvas 照引擎的参数重写了一场雪，窗沿积雪、光标融化都能直接玩。
 
@@ -115,7 +115,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 `build.ps1` 会把 `lib\` 里的 6 个 SharpDX DLL 以 `/resource:` 内嵌进 exe（v2.5.6 起，运行不再需要同目录 DLL）。脚本本身是纯 ASCII，可执行文件名用码点拼出来，避免中文在非 UTF-8 代码页下被写坏。
 
-仓库里**不提交** exe，成品只走 [Releases](https://github.com/zhao-heng-sheng/snow/releases)：管理员版 `SnowEffect-v2.5.7.exe`、普通权限版 `SnowEffect-v2.5.7-noelevation.exe`，两者 sha256 写在 release 说明里。`v2.5.5` 的包缺 SharpDX 绑定、双击无反应，已在发布页标注作废。
+仓库里**不提交** exe，成品只走 [Releases](https://github.com/zhao-heng-sheng/snow/releases)：管理员版 `SnowEffect-v2.5.8.exe`、普通权限版 `SnowEffect-v2.5.8-noelevation.exe`，两者 sha256 写在 release 说明里。`v2.5.5` 的包缺 SharpDX 绑定、双击无反应，已在发布页标注作废。
 
 ## 调试环境变量
 
@@ -126,6 +126,9 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 | `SNOW_TEST_SCREEN=n` | 只保留第 n 块显示器 |
 | `SNOW_SEED=n` | 固定随机种子，便于两次运行对比同一场雪 |
 | `SNOW_LEDGE_SPILL=1` | 启动时就把「两端积雪滑落」打开，省得点设置窗口 |
+| `SNOW_NOTHROTTLE=1` | 关掉 v2.5.8 的提交节流（次屏隔帧 + 过载降帧），用来复现旧行为 |
+| `SNOW_VSYNC=1` | Present 改成间隔 1（默认 0）。只在排查时用：三块屏同时同步提交会明显更卡 |
+| `SNOW_DEBUG=1` | 打开详细日志。v2.5.8 起会额外记录 `spike`（单帧 >15 ms 的阶段分解）和 `hitch`（帧间 >40 ms 的停顿） |
 
 运行日志写到 `snow-effect.log`（与 exe 同目录）。
 
@@ -145,6 +148,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 | v2.5.5 | 默认值重排、融化热区改成横向 1.5 倍的椭圆并按可见跨度加热 |
 | v2.5.6 | SharpDX 绑定内嵌进 exe，修「双击没反应」；GPU 初始化失败回退软件渲染不再二次抛异常 |
 | v2.5.7 | 两端积雪滑落改成设置项（默认关）；设置窗字号改像素单位，200% 屏不再与滑轨重叠 |
+| v2.5.8 | 治卡顿：每帧最多往 DWM 提交两块屏（次屏隔帧、相位错开），GPU 提交超时自动降到 30 fps，去掉每 10 秒一次的强制 gen2 GC；`SNOW_DEBUG=1` 时新增 `spike`/`hitch` 性能日志 |
 
 详细实现与验收记录见 [`docs/`](docs/)：`v2.4-implementation.md`、`v2.5-implementation.md`、`handover-v2.5.2.md`。同一目录还是线上效果页的源码（`index.html` / `style.css` / `snow.js`），由 GitHub Pages 从 `master` 的 `/docs` 直接发布。
 
