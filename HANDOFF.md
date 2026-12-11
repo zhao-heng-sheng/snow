@@ -1,7 +1,7 @@
 # 交接文档：下雪特效（GPU 原生重写）
 
 > 面向接管本任务的其他 AI。读完本文应能独立继续开发、验证和发布。
-> 最后更新：2026-12-10，`master` = `2ec1014`（v2.4：通透渲染 + 显示平滑 + 鼠标热场融化 + 抖落物理；v2.5：百分比积雪深度 / 落点判定 / 窗角圆肩 / 融化可调 / 托盘设置 / 落地涌浪；v2.5.1：充填速率与深度滑杆对齐；v2.5.2：满堆后两端溢出口改成零星滑落；v2.5.4：雪脊给圆角让位、深度 100% 到屏高、dist 默认管理员版；v2.5.5：默认值重排、融化热区横向 1.5 倍并按可见跨度加热）。
+> 最后更新：2026-12-11，`master` = `b7fcc54`（v2.4：通透渲染 + 显示平滑 + 鼠标热场融化 + 抖落物理；v2.5：百分比积雪深度 / 落点判定 / 窗角圆肩 / 融化可调 / 托盘设置 / 落地涌浪；v2.5.1：充填速率与深度滑杆对齐；v2.5.2：满堆后两端溢出口改成零星滑落；v2.5.4：雪脊给圆角让位、深度 100% 到屏高、dist 默认管理员版；v2.5.5：默认值重排、融化热区横向 1.5 倍并按可见跨度加热；v2.5.6：SharpDX 绑定内嵌进 exe，单文件自包含，修「双击没反应」）。
 > 设计文档：`D:\AgentWorkspaces\snow-fx-optimize-20261209\雪效改进方案-v2.4.md`；
 > 实施与验收记录：仓库内 `docs/v2.4-implementation.md`、`docs/v2.5-implementation.md`（任务工作区同名文档 `雪效改进实施记录-v2.4.md`、`雪效改进实施记录-v2.5.md` 为完整版）。
 
@@ -14,14 +14,20 @@ v2.5 在 v2.4 之上按用户六条反馈继续改：积雪深度改成百分比
 窗沿两端 smoothstep 圆肩、融化速度/范围可调、设置入口收进托盘并修多屏缩放、抖落团块落地不再顶出雪柱。
 v2.5.1 又按 2026-12-09 的新反馈把充填速率与深度滑杆对齐，v2.5.2 再把满堆后两角的「水龙头」收成零星滑落（见 `docs/v2.5-implementation.md` 第 9、10 节；交接要点见 `docs/handover-v2.5.2.md`）。
 30 项 headless 量化验收全部通过（`harness/simcheck.exe`），窗角另有 `harness/cornerpreview.exe` 复验；
-**尚未做全屏主观验收；代码已全部合并进 `master` 并推送（`2ec1014`），成品挂在 Release `v2.5.5`，仓库不再提交 exe。**
+全屏运行已实测（2026-12-11，三屏 3072×1920@200% + 2×1920×1080，三块 overlay 都走 GPU，雪层在窗口之上可见）；
+代码已全部合并进 `master` 并推送（`b7fcc54`），成品挂在 Release `v2.5.6`，仓库不再提交 exe。
+
+**v2.5.5 的包是坏的**：Release 只上传了 exe，`SharpDX.Direct2D1` 等 6 个托管绑定没随包，双击后 `GpuContext.TryCreate()` 抛 `FileNotFoundException`，
+清理分支里 `Dispose()` 二次抛异常顶掉软件渲染回退，进程在 `Program.Main()` 里直接退出 —— 没有窗口、没有提示。v2.5.6 用 `src/EmbeddedAssemblies.cs`
+把 6 个 DLL 作为 manifest resource 内嵌 + `AssemblyResolve` 按需 `Assembly.Load`，并把 `Application.Run` 挪进 `[NoInlining]` 的 `Run()`，
+单个 exe 就能跑（1.65 MB）。判据：`dist` 产物里 `strings` 找不到 `SharpDX.Direct2D1` 路径依赖，或直接把 exe 单独拷到空目录能起窗。
 
 ## 1. 仓库与分支
 
 - 仓库：`https://github.com/zhao-heng-sheng/snow`
-- `master` = v2.3 之后的全部实现，已快进到 `2ec1014`（v2.5.5 + README 重写 + 在线效果页）
+- `master` = v2.3 之后的全部实现，已快进到 `b7fcc54`（v2.5.6：内嵌绑定 + 单文件成品）
 - `feature/fx-v24` 与 `master` 指向同一提交，后续开发直接在 `master` 上做
-- 成品**不入库**：Release `v2.5.5` 里有 `SnowEffect-v2.5.5.exe`（管理员，`app.admin.manifest`）和 `SnowEffect-v2.5.5-noelevation.exe`（普通权限）；本地构建产物落在 `dist\`，被 `.gitignore` 忽略
+- 成品**不入库**：Release `v2.5.6` 里有 `SnowEffect-v2.5.6.exe`（管理员，`app.admin.manifest`）和 `SnowEffect-v2.5.6-noelevation.exe`（普通权限），两者都已内嵌 SharpDX，单文件即可运行；`v2.5.5` 的资产缺绑定，只作历史记录，说明已在页面上标注作废；本地构建产物落在 `dist\`，被 `.gitignore` 忽略
 - 在线效果页：https://zhao-heng-sheng.github.io/snow/ ，源码在 `docs/`（`index.html` / `style.css` / `snow.js`），Pages 从 `master` 的 `/docs` 发布
 - 验证时若 `dist\下雪特效.exe` 正在运行（文件被占用），改用
   `D:\AgentWorkspaces\snow-fx-optimize-20261209\harness\build-app.ps1` 输出到独立目录。
@@ -29,10 +35,10 @@ v2.5.1 又按 2026-12-09 的新反馈把充填速率与深度滑杆对齐，v2.5
 ## 2. 目录与文件职责
 
 ```
-build.ps1             一键构建：系统自带 csc.exe 编译 src/*.cs，复制 lib/*.dll 到 dist/
+build.ps1             一键构建：系统自带 csc.exe 编译 src/*.cs，lib/*.dll 以 /resource: 内嵌进 exe，产物只留两个 exe 在 dist/
 app.manifest          PerMonitorV2 DPI + asInvoker
 snow.ico / snow.png   图标（exe/托盘）
-lib/*.dll             SharpDX 4.2.0（6 个托管 DLL，运行必须与 exe 同目录）
+lib/*.dll             SharpDX 4.2.0（6 个托管 DLL，构建时内嵌进 exe，运行不再需要同目录）
 src/Native.cs         Win32 P/Invoke（窗口、分层窗口、显示器、DIB）
 src/NativeMore.cs     Win32 P/Invoke（消息循环、托盘、菜单、设置窗口、GDI 绘制辅助）
 src/IOverlay.cs       叠层接口 IOverlay + 共享窗口类（WM_NCHITTEST=HTTRANSPARENT）
