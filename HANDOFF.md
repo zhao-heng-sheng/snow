@@ -1,7 +1,7 @@
 # 交接文档：下雪特效（GPU 原生重写）
 
 > 面向接管本任务的其他 AI。读完本文应能独立继续开发、验证和发布。
-> 最后更新：2026-12-11，`master` = `b7fcc54`（v2.4：通透渲染 + 显示平滑 + 鼠标热场融化 + 抖落物理；v2.5：百分比积雪深度 / 落点判定 / 窗角圆肩 / 融化可调 / 托盘设置 / 落地涌浪；v2.5.1：充填速率与深度滑杆对齐；v2.5.2：满堆后两端溢出口改成零星滑落；v2.5.4：雪脊给圆角让位、深度 100% 到屏高、dist 默认管理员版；v2.5.5：默认值重排、融化热区横向 1.5 倍并按可见跨度加热；v2.5.6：SharpDX 绑定内嵌进 exe，单文件自包含，修「双击没反应」；v2.5.7：两端积雪滑落改成设置项且默认关、设置窗字号改像素单位）。
+> 最后更新：2026-12-11，`master` = `b780060`（v2.4：通透渲染 + 显示平滑 + 鼠标热场融化 + 抖落物理；v2.5：百分比积雪深度 / 落点判定 / 窗角圆肩 / 融化可调 / 托盘设置 / 落地涌浪；v2.5.1：充填速率与深度滑杆对齐；v2.5.2：满堆后两端溢出口改成零星滑落；v2.5.4：雪脊给圆角让位、深度 100% 到屏高、dist 默认管理员版；v2.5.5：默认值重排、融化热区横向 1.5 倍并按可见跨度加热；v2.5.6：SharpDX 绑定内嵌进 exe，单文件自包含，修「双击没反应」；v2.5.7：两端积雪滑落改成设置项且默认关、设置窗字号改像素单位）。
 > 设计文档：`D:\AgentWorkspaces\snow-fx-optimize-20261209\雪效改进方案-v2.4.md`；
 > 实施与验收记录：仓库内 `docs/v2.4-implementation.md`、`docs/v2.5-implementation.md`（任务工作区同名文档 `雪效改进实施记录-v2.4.md`、`雪效改进实施记录-v2.5.md` 为完整版）。
 
@@ -15,7 +15,7 @@ v2.5 在 v2.4 之上按用户六条反馈继续改：积雪深度改成百分比
 v2.5.1 又按 2026-12-09 的新反馈把充填速率与深度滑杆对齐，v2.5.2 再把满堆后两角的「水龙头」收成零星滑落（见 `docs/v2.5-implementation.md` 第 9、10 节；交接要点见 `docs/handover-v2.5.2.md`）。
 30 项 headless 量化验收全部通过（`harness/simcheck.exe`），窗角另有 `harness/cornerpreview.exe` 复验；
 全屏运行已实测（2026-12-11，三屏 3072×1920@200% + 2×1920×1080，三块 overlay 都走 GPU，雪层在窗口之上可见）；
-代码已全部合并进 `master` 并推送（`b7fcc54`），成品挂在 Release `v2.5.6`，仓库不再提交 exe。
+代码已全部合并进 `master` 并推送（`b780060`），成品挂在 Release `v2.5.7`，仓库不再提交 exe。
 
 **v2.5.5 的包是坏的**：Release 只上传了 exe，`SharpDX.Direct2D1` 等 6 个托管绑定没随包，双击后 `GpuContext.TryCreate()` 抛 `FileNotFoundException`，
 清理分支里 `Dispose()` 二次抛异常顶掉软件渲染回退，进程在 `Program.Main()` 里直接退出 —— 没有窗口、没有提示。v2.5.6 用 `src/EmbeddedAssemblies.cs`
@@ -25,9 +25,9 @@ v2.5.1 又按 2026-12-09 的新反馈把充填速率与深度滑杆对齐，v2.5
 ## 1. 仓库与分支
 
 - 仓库：`https://github.com/zhao-heng-sheng/snow`
-- `master` = v2.3 之后的全部实现，已快进到 `b7fcc54`（v2.5.6：内嵌绑定 + 单文件成品）
+- `master` = v2.3 之后的全部实现，已快进到 `b780060`（v2.5.7：两端滑落改成开关、设置窗字号修复）
 - `feature/fx-v24` 与 `master` 指向同一提交，后续开发直接在 `master` 上做
-- 成品**不入库**：Release `v2.5.6` 里有 `SnowEffect-v2.5.6.exe`（管理员，`app.admin.manifest`）和 `SnowEffect-v2.5.6-noelevation.exe`（普通权限），两者都已内嵌 SharpDX，单文件即可运行；`v2.5.5` 的资产缺绑定，只作历史记录，说明已在页面上标注作废；本地构建产物落在 `dist\`，被 `.gitignore` 忽略
+- 成品**不入库**：Release `v2.5.7` 里有 `SnowEffect-v2.5.7.exe`（管理员，`app.admin.manifest`）和 `SnowEffect-v2.5.7-noelevation.exe`（普通权限），两者都已内嵌 SharpDX，单文件即可运行；`v2.5.5` 的资产缺绑定，只作历史记录，说明已在页面上标注作废；本地构建产物落在 `dist\`，被 `.gitignore` 忽略
 - 在线效果页：https://zhao-heng-sheng.github.io/snow/ ，源码在 `docs/`（`index.html` / `style.css` / `snow.js`），Pages 从 `master` 的 `/docs` 发布
 - 验证时若 `dist\下雪特效.exe` 正在运行（文件被占用），改用
   `D:\AgentWorkspaces\snow-fx-optimize-20261209\harness\build-app.ps1` 输出到独立目录。
