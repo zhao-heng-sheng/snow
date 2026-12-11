@@ -6,7 +6,7 @@
 
 ## 直接运行
 
-到 [Releases](https://github.com/zhao-heng-sheng/snow/releases/latest) 下载 **`SnowEffect-v2.5.5.exe`**（管理员版）双击即可，单文件 174 KB，不需要安装。首次运行可能被 SmartScreen 拦一下（未做代码签名），选“更多信息 → 仍要运行”。
+到 [Releases](https://github.com/zhao-heng-sheng/snow/releases/latest) 下载 **`SnowEffect-v2.5.6.exe`**（管理员版）或 `SnowEffect-v2.5.6-noelevation.exe`（普通权限版）双击即可，单文件 1.65 MB：SharpDX 绑定已内嵌，不需要安装、也不需要额外 DLL。首次运行可能被 SmartScreen 拦一下（未做代码签名），选“更多信息 → 仍要运行”。
 
 不想下载？**[在线效果页](https://zhao-heng-sheng.github.io/snow/)** 用 canvas 照引擎的参数重写了一场雪，窗沿积雪、光标融化都能直接玩。
 
@@ -111,9 +111,9 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 | `dist\下雪特效.exe` | `app.admin.manifest`（`requireAdministrator`） | 盖得住高权限窗口，默认分发这个 |
 | `dist\下雪特效-普通权限.exe` | `app.manifest`（`asInvoker`） | 日常用，不弹 UAC |
 
-`build.ps1` 会把 `lib\` 里的 6 个 SharpDX DLL 复制到 `dist\`。脚本本身是纯 ASCII，可执行文件名用码点拼出来，避免中文在非 UTF-8 代码页下被写坏。
+`build.ps1` 会把 `lib\` 里的 6 个 SharpDX DLL 以 `/resource:` 内嵌进 exe（v2.5.6 起，运行不再需要同目录 DLL）。脚本本身是纯 ASCII，可执行文件名用码点拼出来，避免中文在非 UTF-8 代码页下被写坏。
 
-仓库里**不提交** exe，成品只走 [Releases](https://github.com/zhao-heng-sheng/snow/releases)：管理员版 `SnowEffect-v2.5.5.exe`、普通权限版 `SnowEffect-v2.5.5-noelevation.exe`，两者 sha256 写在 release 说明里。
+仓库里**不提交** exe，成品只走 [Releases](https://github.com/zhao-heng-sheng/snow/releases)：管理员版 `SnowEffect-v2.5.6.exe`、普通权限版 `SnowEffect-v2.5.6-noelevation.exe`，两者 sha256 写在 release 说明里。`v2.5.5` 的包缺 SharpDX 绑定、双击无反应，已在发布页标注作废。
 
 ## 调试环境变量
 
@@ -140,6 +140,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 | v2.5.2 | 满堆后的“水龙头”收成零星滑落 |
 | v2.5.4 | 雪脊给窗口圆角让位、深度 100% 到屏高、dist 默认管理员版 |
 | v2.5.5 | 默认值重排、融化热区改成横向 1.5 倍的椭圆并按可见跨度加热 |
+| v2.5.6 | SharpDX 绑定内嵌进 exe，修「双击没反应」；GPU 初始化失败回退软件渲染不再二次抛异常 |
 
 详细实现与验收记录见 [`docs/`](docs/)：`v2.4-implementation.md`、`v2.5-implementation.md`、`handover-v2.5.2.md`。同一目录还是线上效果页的源码（`index.html` / `style.css` / `snow.js`），由 GitHub Pages 从 `master` 的 `/docs` 直接发布。
 
