@@ -6,7 +6,7 @@
 
 ## 直接运行
 
-到 [Releases](https://github.com/zhao-heng-sheng/snow/releases/latest) 下载 **`SnowEffect-v2.5.6.exe`**（管理员版）或 `SnowEffect-v2.5.6-noelevation.exe`（普通权限版）双击即可，单文件 1.65 MB：SharpDX 绑定已内嵌，不需要安装、也不需要额外 DLL。首次运行可能被 SmartScreen 拦一下（未做代码签名），选“更多信息 → 仍要运行”。
+到 [Releases](https://github.com/zhao-heng-sheng/snow/releases/latest) 下载 **`SnowEffect-v2.5.7.exe`**（管理员版）或 `SnowEffect-v2.5.7-noelevation.exe`（普通权限版）双击即可，单文件 1.65 MB：SharpDX 绑定已内嵌，不需要安装、也不需要额外 DLL。首次运行可能被 SmartScreen 拦一下（未做代码签名），选“更多信息 → 仍要运行”。
 
 不想下载？**[在线效果页](https://zhao-heng-sheng.github.io/snow/)** 用 canvas 照引擎的参数重写了一场雪，窗沿积雪、光标融化都能直接玩。
 
@@ -21,6 +21,7 @@
 - **飘摆**：每片雪有自己的摆动相位与振幅，外加一层缓慢变化的环境风。
 - **地面积雪**：桌面底部按“积雪深度”百分比往上堆，边缘柔和，是沙丘不是尖刺。
 - **窗沿积雪**：每个窗口的上沿都会积雪，厚度随累计速度增长；窗口圆角处雪脊会让位收口，不是一根白板。
+- **两端滑落（默认关）**：窗沿堆满后，默认不在窗口两侧角落往下滴水，多余的雪被静默压实；想看到两端零星滑落，在设置里打开「两端积雪滑落」。
 - **空中雪落进窗沿**：雪花落到已有积雪上会真的堆上去，而不是穿过去。
 - **光标是热源**：划过的地方雪化开、留一层湿膜再慢慢干；融化速度和范围都能调。被上层窗口挡住的那段雪沿不会被隔空融化。
 - **拖动窗口抖落**：拖动窗口时上沿积雪按摩擦/惯性成块抖落，落地不顶出一根雪柱。
@@ -28,7 +29,7 @@
 
 ## 设置
 
-托盘右键 → **设置**。七个滑杆，拖动即时生效（雪一直在跑，可以边调边看）：
+托盘右键 → **设置**。七个滑杆加一个开关，拖动即时生效（雪一直在跑，可以边调边看）：
 
 | 设置 | 范围 | 步长 | 默认 |
 | --- | --- | --- | --- |
@@ -39,8 +40,9 @@
 | 积雪累计速度 | 0.05 – 1 | 0.05 | 0.1 |
 | 融化速度 | 0.5 – 10 | 0.5 | 4 |
 | 融化范围 | 20 – 200 px | 10 | 80 |
+| 两端积雪滑落 | 开 / 关 | — | 关 |
 
-「应用」写回并关闭，「重置」回默认值，「退出程序」直接结束。设置只在本次运行内有效，不写注册表也不落盘。
+「应用」写回并关闭，「重置」回默认值，「退出程序」直接结束。设置只在本次运行内有效，不写注册表也不落盘。开着「两端积雪滑落」时切换回关闭，已经悬在角上的那点雪会在下一帧压实，不会再有半空滴落。
 
 雪花片数不是固定值，按**每 DIP 百万像素**换算：`密度 × 宽·高 / 1e6`，下限 80、上限 1200。所以 4K 屏和 1080p 屏看起来密度一致。
 
@@ -113,7 +115,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 `build.ps1` 会把 `lib\` 里的 6 个 SharpDX DLL 以 `/resource:` 内嵌进 exe（v2.5.6 起，运行不再需要同目录 DLL）。脚本本身是纯 ASCII，可执行文件名用码点拼出来，避免中文在非 UTF-8 代码页下被写坏。
 
-仓库里**不提交** exe，成品只走 [Releases](https://github.com/zhao-heng-sheng/snow/releases)：管理员版 `SnowEffect-v2.5.6.exe`、普通权限版 `SnowEffect-v2.5.6-noelevation.exe`，两者 sha256 写在 release 说明里。`v2.5.5` 的包缺 SharpDX 绑定、双击无反应，已在发布页标注作废。
+仓库里**不提交** exe，成品只走 [Releases](https://github.com/zhao-heng-sheng/snow/releases)：管理员版 `SnowEffect-v2.5.7.exe`、普通权限版 `SnowEffect-v2.5.7-noelevation.exe`，两者 sha256 写在 release 说明里。`v2.5.5` 的包缺 SharpDX 绑定、双击无反应，已在发布页标注作废。
 
 ## 调试环境变量
 
@@ -123,6 +125,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 | `SNOW_TEST_SMALL=1` | 只开一个 400×300 的小窗，便于无人值守验证 |
 | `SNOW_TEST_SCREEN=n` | 只保留第 n 块显示器 |
 | `SNOW_SEED=n` | 固定随机种子，便于两次运行对比同一场雪 |
+| `SNOW_LEDGE_SPILL=1` | 启动时就把「两端积雪滑落」打开，省得点设置窗口 |
 
 运行日志写到 `snow-effect.log`（与 exe 同目录）。
 
@@ -141,6 +144,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 | v2.5.4 | 雪脊给窗口圆角让位、深度 100% 到屏高、dist 默认管理员版 |
 | v2.5.5 | 默认值重排、融化热区改成横向 1.5 倍的椭圆并按可见跨度加热 |
 | v2.5.6 | SharpDX 绑定内嵌进 exe，修「双击没反应」；GPU 初始化失败回退软件渲染不再二次抛异常 |
+| v2.5.7 | 两端积雪滑落改成设置项（默认关）；设置窗字号改像素单位，200% 屏不再与滑轨重叠 |
 
 详细实现与验收记录见 [`docs/`](docs/)：`v2.4-implementation.md`、`v2.5-implementation.md`、`handover-v2.5.2.md`。同一目录还是线上效果页的源码（`index.html` / `style.css` / `snow.js`），由 GitHub Pages 从 `master` 的 `/docs` 直接发布。
 

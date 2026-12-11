@@ -39,6 +39,14 @@ namespace SnowEffect
         /// </summary>
         public double MeltRadius = 80.0;
 
+        /// <summary>
+        /// Whether the snow a window edge can no longer hold runs down the two ends of that
+        /// edge in small lumps. Off by default: a full ridge is then simply capped, and the
+        /// intake that has nowhere to go is compacted away instead of dripping past every
+        /// window corner, which is quieter to look at with a dozen windows on screen.
+        /// </summary>
+        public bool LedgeSpill = false;
+
         public SnowSettings Clone()
         {
             SnowSettings s = new SnowSettings();
@@ -49,6 +57,7 @@ namespace SnowEffect
             s.AccumulationSpeed = AccumulationSpeed;
             s.MeltSpeed = MeltSpeed;
             s.MeltRadius = MeltRadius;
+            s.LedgeSpill = LedgeSpill;
             return s;
         }
 
@@ -384,6 +393,12 @@ namespace SnowEffect
         public double MeltedMass;
         public double RelCorner, RelLag, RelCap, RelGap, RelToss, RelReflow;
 
+        /// <summary>
+        /// Mass taken off the ends of full ridges and compacted away instead of shed, because
+        /// <see cref="SnowSettings.LedgeSpill"/> is off (test aid, not part of the shed ledger).
+        /// </summary>
+        public double RelAbsorb;
+
         /// <summary>Released mass that left the left / right half of its ridge (test aid).</summary>
         public double ShedReleasedLeft;
         public double ShedReleasedRight;
@@ -419,6 +434,7 @@ namespace SnowEffect
             ShedReleasedRight = 0;
             MaxClumpVx = 0;
             MinClumpVy = 0;
+            RelAbsorb = 0;
             if (clearClumps) Clumps.Clear();
         }
         public double[] SnowHeight;
@@ -762,9 +778,14 @@ namespace SnowEffect
                 if (!changed) break;
             }
 
-            // The window corners: outside of them there is no ledge to rest on. The excess is
-            // banked and released as one visible clump once enough has collected; releasing a
-            // few grams on every deposition call would drip like a leaking tap.
+            // The window corners: outside of them there is no ledge to rest on. The surplus has
+            // to leave, otherwise the intake keeps inflating the ends until the ridge collapses
+            // into a blob over each window corner; what is a matter of taste is whether it
+            // leaves visibly. With LedgeSpill on it is banked and released as small lumps from a
+            // stretch of air just outside each end; with it off (the default) the same intake is
+            // taken as compaction, so a full ridge simply sits there and nothing drips past the
+            // corners of every window on screen.
+            bool spill = Settings.LedgeSpill;
             double cornerLimit = slope;
             if (h[0] > cornerLimit)
             {
@@ -773,35 +794,49 @@ namespace SnowEffect
                 // shovelling the whole surplus off both ends every frame.
                 double take = Math.Min(h[0] - cornerLimit, CornerFeedMax);
                 h[0] -= take;
-                ledge.CornerPendingL += take;
+                if (spill) ledge.CornerPendingL += take;
+                else RelAbsorb += take;
             }
             if (h[n - 1] > cornerLimit)
             {
                 double take = Math.Min(h[n - 1] - cornerLimit, CornerFeedMax);
                 h[n - 1] -= take;
-                ledge.CornerPendingR += take;
+                if (spill) ledge.CornerPendingR += take;
+                else RelAbsorb += take;
             }
-            // A full ridge has to get rid of whatever the snowfall keeps adding, so the mass is
-            // fixed by the intake; what the eye reacts to is the shape of the outlet. Dribbling
-            // it off one fixed point per corner reads as a faucet, so the surplus leaves from a
-            // stretch of air just outside each end, in small staggered lumps. Releasing it inside
-            // the footprint would pile the ground under the window instead of beside it.
-            double zone = (ledge.Right - ledge.Left) * 0.12;
-            if (zone > 90.0) zone = 90.0;
-            if (zone < 12.0) zone = 12.0;
-            if (ledge.CornerPendingL > CornerBankRelease)
+            if (spill)
             {
-                double mass = ledge.CornerPendingL;
+                // A full ridge has to get rid of whatever the snowfall keeps adding, so the mass
+                // is fixed by the intake; what the eye reacts to is the shape of the outlet.
+                // Dribbling it off one fixed point per corner reads as a faucet, so the surplus
+                // leaves from a stretch of air just outside each end, in small staggered lumps.
+                // Releasing it inside the footprint would pile the ground under the window
+                // instead of beside it.
+                double zone = (ledge.Right - ledge.Left) * 0.12;
+                if (zone > 90.0) zone = 90.0;
+                if (zone < 12.0) zone = 12.0;
+                if (ledge.CornerPendingL > CornerBankRelease)
+                {
+                    double mass = ledge.CornerPendingL;
+                    ledge.CornerPendingL = 0;
+                    RelCorner += mass;
+                    SpillCorner(ledge, mass, true, zone);
+                }
+                if (ledge.CornerPendingR > CornerBankRelease)
+                {
+                    double mass = ledge.CornerPendingR;
+                    ledge.CornerPendingR = 0;
+                    RelCorner += mass;
+                    SpillCorner(ledge, mass, false, zone);
+                }
+            }
+            else
+            {
+                // Turning the spill off must not leave a banked lump to drip once the setting is
+                // flipped back: the pending mass is folded into the compaction count right away.
+                RelAbsorb += ledge.CornerPendingL + ledge.CornerPendingR;
                 ledge.CornerPendingL = 0;
-                RelCorner += mass;
-                SpillCorner(ledge, mass, true, zone);
-            }
-            if (ledge.CornerPendingR > CornerBankRelease)
-            {
-                double mass = ledge.CornerPendingR;
                 ledge.CornerPendingR = 0;
-                RelCorner += mass;
-                SpillCorner(ledge, mass, false, zone);
             }
 
             for (int i = 0; i < n; i++)

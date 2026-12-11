@@ -216,7 +216,7 @@ namespace SnowEffect
                     " maxCap=" + maxCap.ToString("F2") +
                     " groundVis=" + MaxOf(Engine.GroundVis).ToString("F2") +
                     " wetMax=" + MaxOf(Engine.GroundWet).ToString("F2") +
-                    " clumps=" + Engine.Clumps.Count + " inflight=" + Engine.ShedInFlight.ToString("F1") + " released=" + Engine.ShedReleased.ToString("F1") + " landed=" + Engine.ShedLanded.ToString("F1") + " lost=" + Engine.ShedLost.ToString("F1") + " maxFallen=" + MaxFallen() + " corner=" + Engine.RelCorner.ToString("F1") + " cap=" + Engine.RelCap.ToString("F1") + " lag=" + Engine.RelLag.ToString("F1") +
+                    " clumps=" + Engine.Clumps.Count + " inflight=" + Engine.ShedInFlight.ToString("F1") + " released=" + Engine.ShedReleased.ToString("F1") + " landed=" + Engine.ShedLanded.ToString("F1") + " lost=" + Engine.ShedLost.ToString("F1") + " maxFallen=" + MaxFallen() + " corner=" + Engine.RelCorner.ToString("F1") + " absorb=" + Engine.RelAbsorb.ToString("F1") + " spill=" + (Engine.Settings.LedgeSpill ? 1 : 0) + " cap=" + Engine.RelCap.ToString("F1") + " lag=" + Engine.RelLag.ToString("F1") +
                     " simMs=" + simMs.ToString("F2") + " renderMs=" + renderMs.ToString("F2") +
                     " chunks=" + (groundCache == null ? 0 : groundCache.ChunkCount) +
                     " rebuilt=" + chunksRebuilt + " maxChunkAgeMs=" + maxChunkAgeMs.ToString("F2") +

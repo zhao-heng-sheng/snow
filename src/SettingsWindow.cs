@@ -29,17 +29,21 @@ namespace SnowEffect
         }
 
         private const float DesignWidth = 400f;
-        private const float DesignHeight = 618f;
+        private const float DesignHeight = 666f;
         private const float Pad = 20f;
         private const float GroupTop = 56f;
         private const float GroupHeight = 62f;
         private const float GroupGap = 9f;
-        private const float ButtonTop = 560f;
+        private const float ToggleTop = 548f;
+        private const float ToggleHeight = 40f;
+        private const float ButtonTop = 604f;
         private const float ButtonHeight = 40f;
 
         private const int SliderCount = 7;
+        private const string ToggleLabel = "两端积雪滑落";
 
         private readonly List<Slider> sliders = new List<Slider>();
+        private bool ledgeSpill;
         private readonly Action<SnowSettings> applied;
         private readonly Action closed;
         private readonly Action exit;
@@ -68,6 +72,8 @@ namespace SnowEffect
             Slider s4 = new Slider(); s4.Label = "积雪累计速度"; s4.Min = 0.05; s4.Max = 1; s4.Step = 0.05; s4.Value = current.AccumulationSpeed; sliders.Add(s4);
             Slider s5 = new Slider(); s5.Label = "融化速度"; s5.Min = 0.5; s5.Max = 10; s5.Step = 0.5; s5.Value = current.MeltSpeed; sliders.Add(s5);
             Slider s6 = new Slider(); s6.Label = "融化范围"; s6.Min = 20; s6.Max = 200; s6.Step = 10; s6.Value = current.MeltRadius; s6.Unit = " px"; sliders.Add(s6);
+
+            ledgeSpill = current.LedgeSpill;
 
             EnsureClass();
             CreateWindow();
@@ -288,6 +294,22 @@ namespace SnowEffect
             return new RectangleF(left, y, right - left, 8f * s);
         }
 
+        private RectangleF ToggleRect()
+        {
+            float s = scale;
+            return new RectangleF(Pad * s, ToggleTop * s, (DesignWidth - Pad * 2) * s, ToggleHeight * s);
+        }
+
+        /// <summary>Track of the switch inside the toggle row; the knob sits at one end of it.</summary>
+        private RectangleF SwitchRect()
+        {
+            float s = scale;
+            RectangleF t = ToggleRect();
+            float w = 46f * s;
+            float h = 22f * s;
+            return new RectangleF(t.Right - 16f * s - w, t.Top + (t.Height - h) / 2f, w, h);
+        }
+
         private RectangleF ResetRect()
         {
             float s = scale;
@@ -382,14 +404,18 @@ namespace SnowEffect
                 g.FillRectangle(bg, full);
             }
 
-            using (Font titleFont = new Font("Segoe UI", 16f * s, FontStyle.Bold, GraphicsUnit.Point))
-            using (Font labelFont = new Font("Segoe UI", 11f * s, FontStyle.Regular, GraphicsUnit.Point))
-            using (Font valueFont = new Font("Segoe UI", 11.5f * s, FontStyle.Bold, GraphicsUnit.Point))
-            using (Font buttonFont = new Font("Segoe UI", 10.5f * s, FontStyle.Regular, GraphicsUnit.Point))
+            // Pixel units on purpose: sizes are already multiplied by the layout scale, and
+            // Graphics.FromImage reports the monitor DPI, so Point units would apply the
+            // display scaling a second time and let labels collide with their sliders.
+            using (Font titleFont = new Font("Segoe UI", 21.33f * s, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font labelFont = new Font("Segoe UI", 14.67f * s, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Font valueFont = new Font("Segoe UI", 15.33f * s, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font buttonFont = new Font("Segoe UI", 14f * s, FontStyle.Regular, GraphicsUnit.Pixel))
             using (SolidBrush white = new SolidBrush(Color.White))
             using (SolidBrush valueBrush = new SolidBrush(Color.FromArgb(0x4f, 0xc3, 0xf7)))
             using (SolidBrush trackBrush = new SolidBrush(Color.FromArgb(51, 255, 255, 255)))
             using (SolidBrush thumbBrush = new SolidBrush(Color.White))
+            using (SolidBrush offKnobBrush = new SolidBrush(Color.FromArgb(190, 255, 255, 255)))
             using (SolidBrush panelBrush = new SolidBrush(Color.FromArgb(30, 255, 255, 255)))
             using (Pen borderPen = new Pen(Color.FromArgb(51, 255, 255, 255)))
             {
@@ -429,6 +455,37 @@ namespace SnowEffect
                     SizeF vs = g.MeasureString(value, valueFont);
                     g.DrawString(value, valueFont, valueBrush, gr.Right - 16f * s - vs.Width, gr.Top + 8f * s);
                 }
+
+                RectangleF toggle = ToggleRect();
+                using (GraphicsPath tp = RoundedRect(toggle, 12f * s))
+                {
+                    g.FillPath(panelBrush, tp);
+                    g.DrawPath(borderPen, tp);
+                }
+                g.DrawString(ToggleLabel, labelFont, white, toggle.Left + 16f * s, toggle.Top + 11f * s);
+
+                RectangleF sw = SwitchRect();
+                using (GraphicsPath sp = RoundedRect(sw, sw.Height / 2f))
+                {
+                    if (ledgeSpill)
+                    {
+                        using (LinearGradientBrush on = new LinearGradientBrush(
+                            new Point((int)sw.Left, (int)sw.Top), new Point((int)sw.Right, (int)sw.Bottom),
+                            Color.FromArgb(0x4f, 0xc3, 0xf7), Color.FromArgb(0x29, 0xb6, 0xf6)))
+                        {
+                            g.FillPath(on, sp);
+                        }
+                    }
+                    else
+                    {
+                        g.FillPath(trackBrush, sp);
+                        g.DrawPath(borderPen, sp);
+                    }
+                }
+                float knobR = 8f * s;
+                float knobX = ledgeSpill ? sw.Right - knobR - 3f * s : sw.Left + knobR + 3f * s;
+                float knobY = sw.Top + sw.Height / 2f;
+                g.FillEllipse(ledgeSpill ? thumbBrush : offKnobBrush, knobX - knobR, knobY - knobR, knobR * 2, knobR * 2);
 
                 RectangleF reset = ResetRect();
                 using (GraphicsPath rp = RoundedRect(reset, 8f * s))
@@ -484,6 +541,10 @@ namespace SnowEffect
 
         private void OnMouseDown(int x, int y)
         {
+            // Verbose only: a click that misses every control is otherwise invisible, and the
+            // toggle row is the one control whose hit box is not a slider track.
+            DebugLog.Write("settings click x=" + x + " y=" + y + " scale=" + scale +
+                " toggle=" + ToggleRect() + " inToggle=" + ToggleRect().Contains(x, y));
             for (int i = 0; i < sliders.Count; i++)
             {
                 RectangleF tr = TrackRect(i);
@@ -496,6 +557,13 @@ namespace SnowEffect
                     Native.InvalidateRect(hwnd, IntPtr.Zero, false);
                     return;
                 }
+            }
+            if (ToggleRect().Contains(x, y))
+            {
+                ledgeSpill = !ledgeSpill;
+                Native.InvalidateRect(hwnd, IntPtr.Zero, false);
+                ApplySettings();
+                return;
             }
             if (ResetRect().Contains(x, y))
             {
@@ -526,6 +594,7 @@ namespace SnowEffect
             if (ResetRect().Contains(x, y)) hb = 0;
             else if (ExitRect().Contains(x, y)) hb = 1;
             else if (ApplyRect().Contains(x, y)) hb = 2;
+            else if (ToggleRect().Contains(x, y)) hb = 3;
             if (hb != hoverButton)
             {
                 hoverButton = hb;
@@ -557,6 +626,7 @@ namespace SnowEffect
             sliders[4].Value = d.AccumulationSpeed;
             sliders[5].Value = d.MeltSpeed;
             sliders[6].Value = d.MeltRadius;
+            ledgeSpill = d.LedgeSpill;
             Native.InvalidateRect(hwnd, IntPtr.Zero, false);
             ApplySettings();
         }
@@ -571,6 +641,7 @@ namespace SnowEffect
             s.AccumulationSpeed = sliders[4].Value;
             s.MeltSpeed = sliders[5].Value;
             s.MeltRadius = sliders[6].Value;
+            s.LedgeSpill = ledgeSpill;
             if (applied != null) applied(s);
         }
 

@@ -44,6 +44,10 @@ namespace SnowEffect
         public void Start()
         {
             systemDpi = GetSystemDpi();
+            // Test hook: the settings window is the normal way to flip the two-end spill, but a
+            // headless verification run has nobody to click the switch.
+            if (Environment.GetEnvironmentVariable("SNOW_LEDGE_SPILL") == "1") settings.LedgeSpill = true;
+            DebugLog.Write("ledgeSpill=" + settings.LedgeSpill);
             windowTracker = new WindowTracker();
             if (!TestSmallWindow)
             {
@@ -373,7 +377,7 @@ namespace SnowEffect
         {
             DebugLog.Write("applied size=" + s.Size + " quantity=" + s.Quantity + " speed=" + s.Speed +
                 " depth=" + s.DepthPercent + " accumulationSpeed=" + s.AccumulationSpeed +
-                " meltSpeed=" + s.MeltSpeed + " meltRadius=" + s.MeltRadius);
+                " meltSpeed=" + s.MeltSpeed + " meltRadius=" + s.MeltRadius + " ledgeSpill=" + s.LedgeSpill);
             settings.Size = s.Size;
             settings.Quantity = s.Quantity;
             settings.Speed = s.Speed;
@@ -381,6 +385,7 @@ namespace SnowEffect
             settings.MeltSpeed = s.MeltSpeed;
             settings.MeltRadius = s.MeltRadius;
             settings.AccumulationSpeed = s.AccumulationSpeed;
+            settings.LedgeSpill = s.LedgeSpill;
             lock (sync)
             {
                 for (int i = 0; i < overlays.Count; i++)
