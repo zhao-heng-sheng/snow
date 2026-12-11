@@ -58,6 +58,9 @@ foreach ($target in $targets) {
         $dllPath = Join-Path $root ('lib\' + $dll)
         if (-not (Test-Path $dllPath)) { throw ('Missing GPU dependency: ' + $dllPath) }
         $cscArgs += ('/r:' + $dllPath)
+        # Embed the binding so the shipped .exe is genuinely self-contained; the runtime pulls
+        # it out through AppDomain.AssemblyResolve (src\EmbeddedAssemblies.cs).
+        $cscArgs += ('/resource:' + $dllPath + ',' + $dll)
     }
     $cscArgs += $sources
 

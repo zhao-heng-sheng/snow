@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
 using System.Threading;
 
 namespace SnowEffect
@@ -439,6 +440,16 @@ namespace SnowEffect
 
         [STAThread]
         private static void Main()
+        {
+            // The GPU bindings live inside this executable. Install the resolver before the JIT
+            // reaches anything that mentions a SharpDX type: Main only calls the helper, and the
+            // real body sits in a non-inlined method that gets compiled afterwards.
+            EmbeddedAssemblies.Install();
+            Run();
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void Run()
         {
             // One effect per desktop: a second start only asks the running copy to show its
             // settings window, so nobody ends up with two overlapping snow layers.

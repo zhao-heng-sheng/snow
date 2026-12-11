@@ -79,7 +79,17 @@ namespace SnowEffect
             catch (Exception ex)
             {
                 DebugLog.WriteAlways("gpu init failed: " + ex.GetType().Name + " " + ex.Message);
-                context.Dispose();
+                // Disposing touches SharpDX-typed fields, so it can fail for the same reason the
+                // init did (missing binding). A throw here would escape the fallback and kill
+                // the whole app, so the cleanup gets its own guard.
+                try
+                {
+                    context.Dispose();
+                }
+                catch (Exception cleanupEx)
+                {
+                    DebugLog.WriteAlways("gpu cleanup failed: " + cleanupEx.GetType().Name);
+                }
                 return null;
             }
         }
