@@ -301,3 +301,58 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
    - 保留 `SNOW_VSYNC=1` 作为排查开关，**默认必须异步**。
 5. **验收方式**（任务目录 `D:\AgentWorkspaces\snow-fx-optimize-20261209`）：`one.ps1 -Seconds 90 -Label xx [-EnvPairs 'SNOW_NOTHROTTLE=1']` 跑单实例，输出 `hitches` / `worstGap` / `frameSpikes` / CPU；`diagperf\dwmprobe\DwmProbe.exe`（DwmFlush 探针）用来看合成器有没有 stall。判定标准：90 秒 0 次 hitch、worstGap=0、CPU ≤10%。
 6. **注意事项**：`下雪特效.exe` 带管理员清单，中权限 shell 杀不掉，测量一律用 `下雪特效-普通权限.exe`；用户自己可能已经开着提权实例，占着单实例互斥量，新实例会走 `second instance` 直接退出，测出来的 `cpu=exited` 就是这个原因。
+
+---
+
+# 2026-12-16 · 雪夜童话复刻与三屏性能收尾
+
+## 这一版是什么
+
+在原 SnowEffect v2.5.8 上增加独立可开关的节日层，入口是托盘「设置」→「雪夜童话」。原物理雪引擎、窗沿/任务栏积雪、鼠标热场与旧设置都保留；总开关关闭时 `WindBias=0` 且允许窗雪/底雪，走默认旧链路。节日模式包含 18 个场景开关、树木/灯串/铲雪车三组主题、7 个节奏滑杆、6 类伙伴（每类 0–3 只）、离线八音盒、极光/烟花/流星及闲置屏保「雪夜木屋 · 晚安」。公开版用户向说明、资产校验值与实测结果见 `docs/release-v2.6.0.md`；本机验收截图保留在任务归档，不提交含桌面背景的实拍到公开仓库。
+
+## 源文件地图
+
+- `FestiveModels.cs`：树、挂灯、礼物、伙伴、雪球、雪人、特效与状态模型。
+- `FestiveSettings.cs`：全部设置默认值、规范化、读取与保存。`festive.ini` 默认在 `%APPDATA%\SnowEffect`；`SNOW_CONFIG_DIR` 可重定向到独立验收目录。读取失败显式写日志；`Save` 用 `Directory.CreateDirectory` 创建目录后落盘，不能假定 AppData 子目录已存在（曾因此无法保存）。
+- `FestiveWorld.cs`：节日模拟。整合原 `SnowEngine` 的运行时接口（风偏、是否允许窗雪/底雪）、伙伴及交互状态、闲置检测。`CabinScreenSaverActive` 由 `Enabled && (ForceCabinPreview || 等待秒数>0且空闲达标)` 决定。
+- `FestiveWindow.cs`：Direct2D/GDI 自绘控制台，卡片命中、主题循环、滑杆拖动、人数加减、默认恢复、即时回调与滚动。
+- `FestiveAudio.cs`：离线音乐与音效播放器，默认 `MusicEnabled=false`。曲目与许可见 `assets/music/曲目来源.txt`；两段原创提示音由 `tools/make_chimes.py` 生成，`build.ps1` 把素材复制到 `dist`。
+- `FestiveRenderer*.cs`：全部分层绘制。`Characters` 负责树/伙伴/礼物等，`Scenes` 负责铲雪车、雪橇、足迹/雪球等，`Sky` 负责极光/烟花/流星/彩灯/音频可视化/屏保标题，`Cabin` 负责屏保静态与动态分层。
+- `GpuOverlayWindow.cs`：每个显示器一个节日世界/渲染器；修改只在节日分支和可回退的引擎开关，旧 Snow 的渲染主体保留。
+- `Program.cs`：加载/应用/保存节日设置，初始化音频，三屏传参；托盘设置入口仍保留。
+
+## 性能教训：贵在重复提交，不在雪粒计算
+
+1. 早先三屏完整节日版约 1.22 个逻辑核、119 MB。增加离屏整层缓存后最初仍有约 0.6 核，不能把“缓存了整屏”当成已经优化完成。
+2. 分类计数表明主要开销来自每帧重复的 D2D 路径/文字/渐变与灯串、伙伴、树的提交；单次 CPU 采样中模拟耗时很低。**先测再改**，不要盲改雪粒子物理，也不要靠盲目限制帧率掩盖问题。
+3. 普通场景最终措施：静态树形几何一次性构造并预烘焙为 D2D 兼容位图，减少每帧矢量；节日整层按主/副屏节流复用离屏位图，之后和旧雪层合成。主屏默认每 2 次调用刷新、副屏每 4 次（`SNOW_FESTIVE_MAIN_EVERY` / `SNOW_FESTIVE_SECONDARY_EVERY` 可诊断覆盖，旧副屏节流还在，日志的 `renders` 是 `Render()` 调用次数，不等于每次重绘节日层）。不要仅凭 FPS 一条指标断定每块屏都以 60 Hz 重画。
+4. 屏保最终措施：`PrepareCabinResources()` 只在进入屏保/尺寸变化时把渐变、木屋、月亮、雪松、雪坡等烘焙到 `cabinStaticLayer`；每帧 `DrawCabinLive` 先绘制静态层再叠加少量动态，`DrawCabinScreenSaver` 组织最终画面。静态层与标题位图必须在 `Dispose` 释放。
+5. 多目标 D2D 切换顺序很关键：`GpuOverlayWindow.Render` 在**本帧尚未 BeginDraw 活动目标前**切到节日离屏位图，烘焙后 `EndDraw`，再切回桌面交换链目标。节日缓存与背景层都使用预乘 alpha；若改缓存格式或生命周期，必须重新实拍核对透明合成与 Dispose 顺序。
+
+## 最终实测（普通权限、三屏同时）
+
+- 最终普通节日模式：60 fps 主循环，`fps=60.0 loopMs=16.66`；单次 39 秒采样 CPU 17.16 秒 = 0.427 核，WS 129.8 MB；最终仅清警告/修正日志字段后重建再跑 12 秒，CPU 5.406 秒（0.450 核），WS 127.9 MB，预热后 60 fps。
+- 最终屏保缓存路径（强制预览入口，同正常闲置后的渲染分支）：15 秒 CPU 差折算 0.173 核，59.5–60.0 fps；50 秒累计 CPU 10.33 秒，WS 146.3 MB、私有约 133.8 MB。屏保多付约 16 MB 常驻内存换大幅 CPU 下降；默认仅手动模式不会先建该静态层。
+- 旧 Snow-only 对照约 0.25 核 / 81 MB；这些是同一台机器的单次样本，后台负载不同勿宣传为跨设备保证。优化收益以最终普通模式相对初版节日模式的约 0.43–0.45 核为准。
+- 性能主日志 `SNOW_PERF=1` 的 `total` 采样早期约 7.41 ms，最终约 5.56 ms；`SNOW_STATS=1` 每 300 帧记录 fps/loopMs/各 overlay renders 等。`frameLastMs` 是写完时最近一帧的样本，**不是平均帧耗时**（曾误标为 `frameAvgMs`，已改）。
+
+## 复现、调试开关与验收陷阱
+
+```powershell
+# Win10 自带 Windows PowerShell 5 需 Bypass；最终零错误零警告
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+
+# 独立配置 + 状态输出 + 自动打开控制台
+$env:SNOW_CONFIG_DIR = (Join-Path $PWD '验收临时配置')
+$env:SNOW_STATS = '1'; $env:SNOW_PERF = '1'; $env:SNOW_OPEN_FESTIVE = '1'
+.\dist\下雪特效-普通权限.exe
+
+# 仅核验屏保：强制进入条件，不改渲染路径；人工看屏时不要长期留着
+$env:SNOW_CABIN_PREVIEW = '1'
+```
+
+- `SNOW_FESTIVE=0` 强制关闭节日层，用于回归旧功能；日常用控制台总开关即可。
+- 自动验收时系统可能持续收到工具/用户输入，所以自然闲置倒计时反复归零。最终屏保用 `SNOW_CABIN_PREVIEW=1` 实拍并测性能；默认 `ScreensaverIdleSeconds=0` 不会自动触发，正式使用按需要设置等待秒数。
+- DirectComposition 叠加层在最小化/非活动或普通 GDI `CopyFromScreen` 下可能截到黑图/缺层；这不是程序黑屏。最终证据用桌面实拍工具在真实解锁桌面上获取，另以运行日志/CPU 增量交叉核验，别把中间的黑截图当最终结果。
+- 环境日志的 `tray add failed ... err=5` 是自动化会话通知区权限，不是崩溃；控制台可用 `SNOW_OPEN_FESTIVE=1` 验证，正常交互桌面可从托盘进入。管理员版仅多清单/输出差异，自动化普通权限实跑；需要验证高权限窗口时再以管理员运行。
+- **交付前必须确保旧临时探针、备份和实验配置没有混回 `src`/`dist`。** 本次已清除树探针、快速生长测试开关、probe-backup 与中间黑图；仅保留 `SNOW_CABIN_PREVIEW` 这种默认关闭且不改变实际渲染逻辑的验收入口。正式发布前如需极简，可把该入口也编译条件化，但当前行为由默认环境关闭，无运行时影响。

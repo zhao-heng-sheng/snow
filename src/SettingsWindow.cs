@@ -47,6 +47,7 @@ namespace SnowEffect
         private readonly Action<SnowSettings> applied;
         private readonly Action closed;
         private readonly Action exit;
+        private readonly Action openFestive;
         private IntPtr hwnd;
         private int dragIndex = -1;
         private int hoverButton = -1;
@@ -59,11 +60,12 @@ namespace SnowEffect
         private static Native.WndProcDelegate procKeepAlive;
         private static readonly List<SettingsWindow> instances = new List<SettingsWindow>();
 
-        public SettingsWindow(SnowSettings current, Action<SnowSettings> applied, Action closed, Action exit)
+        public SettingsWindow(SnowSettings current, Action<SnowSettings> applied, Action closed, Action exit, Action openFestive = null)
         {
             this.applied = applied;
             this.closed = closed;
             this.exit = exit;
+            this.openFestive = openFestive;
 
             Slider s0 = new Slider(); s0.Label = "雪花大小"; s0.Min = 2; s0.Max = 20; s0.Step = 1; s0.Value = current.Size; s0.Unit = " px"; sliders.Add(s0);
             Slider s1 = new Slider(); s1.Label = "雪花密度"; s1.Min = 100; s1.Max = 800; s1.Step = 50; s1.Value = current.Quantity; sliders.Add(s1);
@@ -313,19 +315,25 @@ namespace SnowEffect
         private RectangleF ResetRect()
         {
             float s = scale;
-            return new RectangleF(Pad * s, ButtonTop * s, 104f * s, ButtonHeight * s);
+            return new RectangleF(Pad * s, ButtonTop * s, 78f * s, ButtonHeight * s);
         }
 
         private RectangleF ExitRect()
         {
             float s = scale;
-            return new RectangleF((Pad + 116f) * s, ButtonTop * s, 104f * s, ButtonHeight * s);
+            return new RectangleF((Pad + 86f) * s, ButtonTop * s, 78f * s, ButtonHeight * s);
+        }
+
+        private RectangleF FestiveRect()
+        {
+            float s = scale;
+            return new RectangleF((Pad + 172f) * s, ButtonTop * s, 78f * s, ButtonHeight * s);
         }
 
         private RectangleF ApplyRect()
         {
             float s = scale;
-            return new RectangleF((DesignWidth - Pad - 112f) * s, ButtonTop * s, 112f * s, ButtonHeight * s);
+            return new RectangleF((DesignWidth - Pad - 102f) * s, ButtonTop * s, 102f * s, ButtonHeight * s);
         }
 
         private static double ValueFromX(Slider slider, RectangleF track, float x)
@@ -509,6 +517,17 @@ namespace SnowEffect
                 }
                 DrawCenteredText(g, "退出程序", buttonFont, white, quit);
 
+                RectangleF fun = FestiveRect();
+                using (GraphicsPath fp = RoundedRect(fun, 8f * s))
+                {
+                    int alpha = hoverButton == 2 ? 110 : 72;
+                    using (SolidBrush b = new SolidBrush(Color.FromArgb(alpha, 255, 190, 110)))
+                    {
+                        g.FillPath(b, fp);
+                    }
+                }
+                DrawCenteredText(g, "雪夜童话", buttonFont, white, fun);
+
                 RectangleF apply = ApplyRect();
                 using (GraphicsPath ap = RoundedRect(apply, 8f * s))
                 using (LinearGradientBrush b = new LinearGradientBrush(
@@ -575,6 +594,11 @@ namespace SnowEffect
                 if (exit != null) exit();
                 return;
             }
+            if (FestiveRect().Contains(x, y))
+            {
+                if (openFestive != null) openFestive();
+                return;
+            }
             if (ApplyRect().Contains(x, y))
             {
                 ApplySettings();
@@ -593,8 +617,9 @@ namespace SnowEffect
             int hb = -1;
             if (ResetRect().Contains(x, y)) hb = 0;
             else if (ExitRect().Contains(x, y)) hb = 1;
-            else if (ApplyRect().Contains(x, y)) hb = 2;
-            else if (ToggleRect().Contains(x, y)) hb = 3;
+            else if (FestiveRect().Contains(x, y)) hb = 2;
+            else if (ApplyRect().Contains(x, y)) hb = 3;
+            else if (ToggleRect().Contains(x, y)) hb = 4;
             if (hb != hoverButton)
             {
                 hoverButton = hb;

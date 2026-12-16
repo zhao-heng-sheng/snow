@@ -73,6 +73,21 @@ foreach ($dll in $sharpDx) {
     Copy-Item (Join-Path $root ('lib\' + $dll)) (Join-Path $dist $dll) -Force
 }
 
+# Offline audio assets: five bundled CC-BY tracks plus the two original chimes.
+$assetGroups = @('music', 'chimes')
+foreach ($group in $assetGroups) {
+    $sourceDir = Join-Path $root ('assets\' + $group)
+    if (-not (Test-Path $sourceDir)) { throw ('Missing audio assets: ' + $sourceDir) }
+    $destDir = Join-Path $dist $group
+    New-Item -ItemType Directory -Force $destDir | Out-Null
+    foreach ($asset in @(Get-ChildItem $sourceDir -File)) {
+        Copy-Item $asset.FullName (Join-Path $destDir $asset.Name) -Force
+    }
+    foreach ($readme in @(Get-ChildItem $sourceDir -File -Filter '*.txt')) {
+        Copy-Item $readme.FullName (Join-Path $destDir $readme.Name) -Force
+    }
+}
+
 Write-Host ''
 Write-Host ('Built into: ' + $dist)
 Get-ChildItem $dist | Format-Table Name, Length, LastWriteTime -AutoSize

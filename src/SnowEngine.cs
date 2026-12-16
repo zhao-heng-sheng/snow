@@ -227,6 +227,14 @@ namespace SnowEffect
         public const int MaxFlakes = 1200;
         public const int MaxParticles = 400;
 
+        // 节日模式的运行时调节项。默认保持旧引擎的原始行为，不写入/覆盖原 SnowSettings。
+        /// <summary>水平风偏，-1 左风、0 无风、1 右风；叠加在原有微风与鼠标风之上。</summary>
+        public double WindBias;
+        /// <summary>是否在可见窗口顶边积雪。</summary>
+        public bool AllowWindowSnow = true;
+        /// <summary>是否在任务栏上方积起底部雪堆。</summary>
+        public bool AllowGroundSnow = true;
+
         /// <summary>
         /// Angle of repose: the largest height difference (DIP) tolerated between two
         /// neighbouring buckets. Snow that is steeper than this slumps sideways, which is what
@@ -1428,6 +1436,11 @@ namespace SnowEffect
                 f.SwayPhase += f.SwaySpeed;
                 double sway = Math.Sin(f.SwayPhase) * f.SwayAmp;
                 double drift = breeze * (1.25 - 0.55 * f.Depth);
+                if (WindBias != 0.0)
+                {
+                    // 前景大雪花略受风，背景细雪也随风向缓慢横移；鼠标热场仍能短时盖过它。
+                    drift += WindBias * 0.95 * (0.65 + 0.45 * f.Depth);
+                }
 
                 f.X += f.VX + f.WindX + drift + (sway - f.SwayOffset);
                 f.SwayOffset = sway;
@@ -1439,7 +1452,7 @@ namespace SnowEffect
 
                 // Snow can pile up on the top edge of visible windows (topmost window wins).
                 bool landedOnWindow = false;
-                for (int li = 0; li < Ledges.Count; li++)
+                for (int li = 0; AllowWindowSnow && li < Ledges.Count; li++)
                 {
                     LedgeView lv = Ledges[li];
                     if (f.X < lv.Left || f.X > lv.Right) continue;
@@ -1466,24 +1479,27 @@ namespace SnowEffect
 
                 if (f.Y >= groundY - f.R)
                 {
-                    for (int p = 0; p < 2; p++)
+                    if (AllowGroundSnow)
                     {
-                        Particle part = new Particle();
-                        part.X = f.X + (Rand() - 0.5) * 10;
-                        part.Y = groundY - Rand() * 5;
-                        part.VX = (Rand() - 0.5) * 0.5;
-                        part.VY = Rand() * 0.3;
-                        part.R = f.R * 0.4;
-                        part.Life = 1;
-                        part.Decay = 0.05;
-                        Particles.Add(part);
-                    }
+                        for (int p = 0; p < 2; p++)
+                        {
+                            Particle part = new Particle();
+                            part.X = f.X + (Rand() - 0.5) * 10;
+                            part.Y = groundY - Rand() * 5;
+                            part.VX = (Rand() - 0.5) * 0.5;
+                            part.VY = Rand() * 0.3;
+                            part.R = f.R * 0.4;
+                            part.Life = 1;
+                            part.Decay = 0.05;
+                            Particles.Add(part);
+                        }
 
-                    // The drift on the bottom of the screen is allowed to be deeper than a
-                    // ridge on a window edge: it collects from the whole sky. The total mass
-                    // per landing is the same as before, only the distribution is wider.
-                    DepositGround(f.X, f.R * Settings.AccumulationSpeed * 4.0 * AccretionStride);
-                    RelaxGround(idx - 6, idx + 7);
+                        // The drift on the bottom of the screen is allowed to be deeper than a
+                        // ridge on a window edge: it collects from the whole sky. The total mass
+                        // per landing is the same as before, only the distribution is wider.
+                        DepositGround(f.X, f.R * Settings.AccumulationSpeed * 4.0 * AccretionStride);
+                        RelaxGround(idx - 6, idx + 7);
+                    }
 
                     Respawn(f);
                 }
@@ -1910,4 +1926,3 @@ namespace SnowEffect
         }
     }
 }
-

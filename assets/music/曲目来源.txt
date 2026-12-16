@@ -1,0 +1,15 @@
+雪夜童话 · 圣诞八音盒
+
+随程序打包的五首离线曲目，与 SnowTale 参考项目的内置原声一致：
+  We Wish You a Merry Christmas
+  Jingle Bells
+  Deck the Halls B
+  Silent Night
+  Dance of the Sugar Plum Fairies
+
+作者：Kevin MacLeod (incompetech.com)
+许可：Creative Commons: By Attribution 4.0 (CC BY 4.0)
+      https://creativecommons.org/licenses/by/4.0/
+
+播放器支持把额外的 MP3 / M4A / WAV 放进
+%APPDATA%\SnowEffect\Music，离线扫描、本地播放。

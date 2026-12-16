@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>下雪特效 — 原生 Windows 桌面下雪</title>
-<meta name="description" content="原生 Win32 + Direct2D 的 Windows 桌面下雪特效：全屏透明穿透，每块显示器独立下雪，桌面与窗口上沿积雪，光标划过即融化。">
+<meta name="description" content="原生 Win32 + Direct2D 的 Windows 桌面下雪特效：全屏透明穿透，每块显示器独立下雪，桌面与窗口上沿积雪，光标划过即融化；v2.6.0 雪夜童话新增圣诞树、彩灯、桌面伙伴、离线八音盒与雪夜木屋屏保。">
 <link rel="icon" href="favicon.ico">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -15,24 +15,55 @@
 <main>
 
   <header class="hero">
-    <p class="eyebrow">Windows · 原生 · v2.5.5</p>
+    <p class="eyebrow">Windows · 原生 · v2.6.0</p>
     <h1>下雪特效</h1>
     <p class="lede">
       给桌面下一场真的雪：全屏透明、鼠标穿透，每块显示器各下一场。雪在窗口上沿和屏幕底部慢慢积起来，
-      光标划过的地方化成水痕，拖动窗口会抖落一层。
+      光标划过的地方化成水痕，拖动窗口会抖落一层。v2.6.0「雪夜童话」把圣诞树、彩灯、极光、桌面伙伴和雪夜木屋屏保带到你的冬夜桌面。
     </p>
     <div class="actions">
-      <a class="btn primary" href="https://github.com/zhao-heng-sheng/snow/releases/download/v2.5.5/SnowEffect-v2.5.5.exe">下载 v2.5.5</a>
+      <a class="btn primary" href="https://github.com/zhao-heng-sheng/snow/releases/download/v2.6.0/SnowEffect-v2.6.0-portable.zip">下载 v2.6.0 完整包</a>
       <a class="btn" href="https://github.com/zhao-heng-sheng/snow">GitHub</a>
     </div>
     <ul class="stats">
-      <li><b>174 KB</b><span>单文件，免安装</span></li>
+      <li><b>1.74 MB</b><span>单 exe，免安装</span></li>
       <li><b>1 个进程</b><span>不是 Electron</span></li>
-      <li><b>1.4%</b><span>三屏 CPU（20 核）</span></li>
-      <li><b>60 fps</b><span>DirectComposition</span></li>
+      <li><b>≈0.43 核</b><span>三屏节日模式实测</span></li>
+      <li><b>60 fps</b><span>原生 DirectComposition</span></li>
     </ul>
-    <p class="hint">这个页面的雪是真的在跑 —— 把光标移到卡片上沿的积雪上，就能化开一条沟。</p>
+    <p class="hint">这个页面的雪是真的在跑 —— 把光标移到卡片上沿的积雪上，就能化开一条沟。在线页演示原 Snow 物理雪，节日场景在桌面版中。</p>
   </header>
+
+  <section class="card" id="snowtale">
+    <h2>v2.6.0 · 雪夜童话</h2>
+    <p class="note">在原 Snow 上叠加一层可独立开关的冬夜桌面乐园：关闭节日总开关，原来的雪照常下；打开后，18 个场景开关、3 组主题、7 个节奏滑杆和 6 类伙伴都由你编排，改动即时生效并自动保存。</p>
+    <div class="grid">
+      <article>
+        <h3>圣诞树林与礼物</h3>
+        <p>两侧双树、底部成排或云杉列随心布置；积雪压在分层树冠上，暖光彩灯下挂着可拆的礼物盒，窗顶还有一排彩色灯串。</p>
+      </article>
+      <article>
+        <h3>极光、烟花与流星</h3>
+        <p>雪夜不止一种颜色：极光天幕流动，雪夜烟花绽放，流星划过时可许愿。彩灯呼吸与闪烁节奏、风向都可微调。</p>
+      </article>
+      <article>
+        <h3>六类雪地伙伴</h3>
+        <p>小狗、企鹅、小驯鹿、姜饼人、北极熊和小精灵，每类 0–3 只，会漫步、张望、庆祝，还会扔雪球；右键雪地可玩雪球小炮。</p>
+      </article>
+      <article>
+        <h3>铲雪车、雪橇与礼物</h3>
+        <p>多种涂装的铲雪车可调速度与定时，雪满自动出车；驯鹿雪橇按间隔巡游，圣诞老人可以同行，还能发现并拆开惊喜礼物。</p>
+      </article>
+      <article>
+        <h3>离线八音盒</h3>
+        <p>完整便携包含五首 Kevin MacLeod 的 CC BY 4.0 曲目与两段原创银铃/礼物音效。八音盒默认关闭，可调音量、随机播放，也支持自备离线音频。</p>
+      </article>
+      <article>
+        <h3>雪夜木屋 · 晚安</h3>
+        <p>闲置后走进暮色中的雪顶木屋：圆月、炊烟、暖窗、雪松、花环、脚印与轻雪。静态底图只烘焙一次，屏保路径实测约 0.173 核、60 fps。</p>
+      </article>
+    </div>
+  </section>
 
   <section class="card" id="features">
     <h2>它是怎么下的</h2>
@@ -81,7 +112,7 @@
 
   <section class="card" id="settings">
     <h2>七个旋钮</h2>
-    <p class="note">托盘右键 → 设置。拖动即时生效，雪一直在跑，可以边调边看。</p>
+    <p class="note">托盘右键 → 设置。原 Snow 的七个滑杆，拖动即时生效，雪一直在跑，可以边调边看；节日面板的独立选项会自动保存。</p>
     <table>
       <thead><tr><th>设置</th><th>范围</th><th>步长</th><th>默认</th></tr></thead>
       <tbody>
@@ -97,34 +128,39 @@
   </section>
 
   <section class="card" id="perf">
-    <h2>实测</h2>
-    <p class="note">3 显示器（主屏 3072×1920 @200% + 两块 1920×1080 @100%），562 片雪，60 fps，管理员版。</p>
+    <h2>实测 · 三屏节日模式</h2>
+    <p class="note">Windows 10，1536×960 主屏 + 两块 1920×1080 副屏同时运行，普通权限版单实例。1 核 = 一个逻辑核满载；以下为单次实机采样。</p>
     <table>
       <thead><tr><th>指标</th><th>数值</th></tr></thead>
       <tbody>
-        <tr><td>CPU</td><td>1.4%（20 逻辑核）= 0.28 核</td></tr>
-        <tr><td>工作集 / 私有内存</td><td>65.7 MB / 79.3 MB</td></tr>
-        <tr><td>显存（共享）</td><td>67.0 MB</td></tr>
-        <tr><td>每屏表面（2 缓冲，按 DIP）</td><td>主屏 11.3 MB，两块 1080p 各 15.8 MB</td></tr>
+        <tr><td>最终普通节日模式</td><td>约 0.43–0.45 核 · 工作集 127.9–129.8 MB · 主循环 60 fps</td></tr>
+        <tr><td>初版完整节日模式（优化前）</td><td>约 1.22 核 · 工作集 119.4 MB · CPU 降约三分之二</td></tr>
+        <tr><td>最终屏保缓存路径</td><td>约 0.173 核 · 工作集 146.3 MB · 60 fps（15 秒实测差值）</td></tr>
+        <tr><td>历史原 Snow 对照</td><td>约 0.25 核 · 工作集 81.2 MB（仅原雪效，不含节日层）</td></tr>
       </tbody>
     </table>
+    <p class="note">节日层采用离屏帧复用、静态树形/精灵缓存与屏保底图烘焙。原始记录、各平台差异与复现方法见 <a href="https://github.com/zhao-heng-sheng/snow/blob/master/docs/release-v2.6.0.md">v2.6.0 发布说明</a>。</p>
   </section>
 
   <section class="card" id="download">
     <h2>下载</h2>
-    <p class="note">单文件便携版，双击即用，靠系统自带的 .NET Framework 4.x 运行，不需要安装任何运行库。</p>
+    <p class="note">靠系统自带的 .NET Framework 4.x 运行，不需要安装任何运行库。推荐下载完整离线包；单独 exe 可运行雪景与节日视觉，八音盒曲目与随包音效位于便携包的 music、chimes 目录。</p>
     <ul class="dl">
       <li>
-        <a href="https://github.com/zhao-heng-sheng/snow/releases/download/v2.5.5/SnowEffect-v2.5.5.exe">SnowEffect-v2.5.5.exe</a>
-        <span>管理员版 · 174 KB · 盖得住任务管理器这类高权限窗口</span>
+        <a href="https://github.com/zhao-heng-sheng/snow/releases/download/v2.6.0/SnowEffect-v2.6.0-portable.zip">SnowEffect-v2.6.0-portable.zip</a>
+        <span>推荐 · 约 30 MB · 两版程序 + 五首八音盒曲目 + 两段原创音效 + 使用说明</span>
       </li>
       <li>
-        <a href="https://github.com/zhao-heng-sheng/snow/releases/download/v2.5.5/SnowEffect-v2.5.5-noelevation.exe">SnowEffect-v2.5.5-noelevation.exe</a>
-        <span>普通权限版 · 174 KB · 日常用，不弹 UAC</span>
+        <a href="https://github.com/zhao-heng-sheng/snow/releases/download/v2.6.0/SnowEffect-v2.6.0.exe">SnowEffect-v2.6.0.exe</a>
+        <span>管理员版 · 1,827,328 字节 · 盖得住任务管理器这类高权限窗口</span>
+      </li>
+      <li>
+        <a href="https://github.com/zhao-heng-sheng/snow/releases/download/v2.6.0/SnowEffect-v2.6.0-noelevation.exe">SnowEffect-v2.6.0-noelevation.exe</a>
+        <span>普通权限版 · 1,827,328 字节 · 日常用，不弹 UAC</span>
       </li>
     </ul>
-    <p class="sha">SHA-256 &nbsp; 025c742bb0af12fb4530e55f10bbe706ecc94c0c770ec5f2ee11817b872f5acf</p>
-    <p class="note">首次运行可能被 SmartScreen 拦一下（未做代码签名），选「更多信息 → 仍要运行」。托盘右键是设置和退出。</p>
+    <p class="sha">SHA-256 (portable) &nbsp; 0218be37a92e8c552346a9de8dd19283c092039c0dc9830d6a787d4c305edefc</p>
+    <p class="note">首次运行可能被 SmartScreen 拦一下（未做代码签名），选「更多信息 → 仍要运行」。托盘右键是设置和退出；设置窗口底部可打开「雪夜童话」。完整校验值与音频署名见 <a href="https://github.com/zhao-heng-sheng/snow/releases/tag/v2.6.0">v2.6.0 Release</a>。</p>
   </section>
 
   <section class="card" id="versions">
@@ -137,6 +173,8 @@
       <li><b>v2.4</b> 四层雪体、光标热源融化、拖动抖落</li>
       <li><b>v2.5</b> 百分比积雪深度、空雪落到窗沿、圆角肩部平滑、设置进托盘</li>
       <li><b>v2.5.5</b> 默认值重排、融化热区加宽加长</li>
+      <li><b>v2.5.6–v2.5.8</b> SharpDX 内嵌单 exe、窗口圆角与设置改进、三屏提交节流治卡顿</li>
+      <li><b>v2.6.0</b> 雪夜童话：节日桌面乐园、六类伙伴、离线八音盒、雪夜木屋屏保与三屏性能优化</li>
     </ol>
   </section>
 

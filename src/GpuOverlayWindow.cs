@@ -76,6 +76,14 @@ namespace SnowEffect
         }
 
         public SnowEngine Engine;
+        private readonly FestiveWorld festiveWorld;
+        private readonly FestiveRenderer festiveRenderer;
+        private D2D1.Bitmap1 festiveCache;
+        private bool hasFestiveCache;
+        private int festiveCacheAge;
+        private readonly int festiveMainEvery;
+        private readonly int festiveSecondaryEvery;
+        private long lastUpdateTicks;
 
         /// <summary>
         /// The overlay on the primary monitor keeps the full frame rate. The others present on
@@ -95,7 +103,7 @@ namespace SnowEffect
         public GdiRectangle Bounds { get { return bounds; } }
         public double Scale { get { return scale; } }
 
-        public GpuOverlayWindow(GpuContext gpu, WindowTracker tracker, GdiRectangle physicalBounds, uint dpi, uint systemDpi, SnowSettings settings, int seed)
+        public GpuOverlayWindow(GpuContext gpu, WindowTracker tracker, GdiRectangle physicalBounds, uint dpi, uint systemDpi, SnowSettings settings, int seed, FestiveSettings festive = null)
         {
             this.gpu = gpu;
             this.tracker = tracker;
@@ -131,6 +139,16 @@ namespace SnowEffect
             CreateDropSprite();
 
             Engine = new SnowEngine(dipWidth, dipHeight, settings, seed);
+            if (festive != null)
+            {
+                festiveWorld = new FestiveWorld(Engine, dipWidth, dipHeight, festive, seed + 7919);
+                festiveRenderer = new FestiveRenderer(gpu, festiveWorld);
+            }
+            int mainEvery, secondaryEvery;
+            if (!int.TryParse(Environment.GetEnvironmentVariable("SNOW_FESTIVE_MAIN_EVERY"), out mainEvery) || mainEvery < 1) mainEvery = 2;
+            if (!int.TryParse(Environment.GetEnvironmentVariable("SNOW_FESTIVE_SECONDARY_EVERY"), out secondaryEvery) || secondaryEvery < 1) secondaryEvery = 4;
+            festiveMainEvery = mainEvery;
+            festiveSecondaryEvery = secondaryEvery;
             ledgeManager = new LedgeManager(tracker, Engine, physicalBounds, scale);
 
             groundSpanLeft[0] = 0;
@@ -152,11 +170,27 @@ namespace SnowEffect
         {
             frameNo++;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            double dt = lastUpdateTicks == 0 ? 1.0 / 60.0 : (t0 - lastUpdateTicks) / (double)System.Diagnostics.Stopwatch.Frequency;
+            lastUpdateTicks = t0;
             ledgeManager.Sync();
             double localX = (cursorX - bounds.X) / scale;
             double localY = (cursorY - bounds.Y) / scale;
             Engine.OnMouse(localX, localY);
+            if (festiveWorld != null)
+            {
+                FestiveSettings fs = festiveWorld.Settings;
+                bool festive = fs != null && fs.Enabled;
+                Engine.WindBias = festive ? Math.Max(-1.0, Math.Min(1.0, fs.WindBias)) : 0.0;
+                Engine.AllowWindowSnow = !festive || fs.SnowOnWindows;
+                Engine.AllowGroundSnow = !festive || fs.SnowOnTaskbar;
+            }
             Engine.Update();
+            if (festiveWorld != null)
+            {
+                bool inside = cursorX >= bounds.X && cursorX <= bounds.X + bounds.Width &&
+                              cursorY >= bounds.Y && cursorY <= bounds.Y + bounds.Height;
+                festiveWorld.Update(dt, localX, localY, inside, IsPrimary && inside);
+            }
             long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
             Render();
             long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -188,6 +222,37 @@ namespace SnowEffect
 
             D2D1.DeviceContext ctx = gpu.Context;
             renderCount++;
+            if (festiveRenderer != null)
+            {
+                if (festiveCache == null)
+                {
+                    D2D1.BitmapProperties1 cacheProps = new D2D1.BitmapProperties1();
+                    cacheProps.PixelFormat = new D2D1.PixelFormat(DXGI.Format.B8G8R8A8_UNorm, D2D1.AlphaMode.Premultiplied);
+                    cacheProps.DpiX = 96;
+                    cacheProps.DpiY = 96;
+                    cacheProps.BitmapOptions = D2D1.BitmapOptions.Target;
+                    festiveCache = new D2D1.Bitmap1(ctx,new SharpDX.Size2(dipWidth, dipHeight), cacheProps);
+                }
+                // 静态层需要先离屏烘焙；此时尚未开始本帧的 BeginDraw，可安全切换目标。
+                if (festiveWorld.CabinScreenSaverActive) festiveRenderer.PrepareCabinResources();
+                else festiveRenderer.PrepareTreeCaches();
+                int every = IsPrimary ? festiveMainEvery : festiveSecondaryEvery;
+                if (!hasFestiveCache || festiveCacheAge >= every)
+                {
+                    ctx.Target = festiveCache;
+                    ctx.BeginDraw();
+                    ctx.Clear(null);
+                    ctx.Transform = new RawMatrix3x2(1f, 0f, 0f, 1f, 0f, 0f);
+                    festiveRenderer.Draw(ctx);
+                    ctx.EndDraw();
+                    hasFestiveCache = true;
+                    festiveCacheAge = 0;
+                }
+                else
+                {
+                    festiveCacheAge++;
+                }
+            }
             ctx.Target = target;
             ctx.BeginDraw();
             ctx.Clear(null);
@@ -208,16 +273,26 @@ namespace SnowEffect
             maxChunkAgeMs = 0;
             SnowChunkBudget budget = new SnowChunkBudget(SnowLook.MaxChunksPerFrame);
 
-            DrawContactShadows(ctx);
-            DrawGround(ctx, budget);
-            DrawWindowCaps(ctx, budget);
-            if (!noWet) DrawWetFilm(ctx);
-            if (!noGlint) DrawGlints(ctx);
+            if (Engine.AllowWindowSnow)
+            {
+                DrawContactShadows(ctx);
+                DrawWindowCaps(ctx, budget);
+            }
+            if (Engine.AllowGroundSnow)
+            {
+                DrawGround(ctx, budget);
+                if (!noWet) DrawWetFilm(ctx);
+                if (!noGlint) DrawGlints(ctx);
+            }
             DrawFlakes(ctx, false);
             DrawClumps(ctx);
             DrawParticles(ctx);
             DrawFlakes(ctx, true);
             ctx.Transform = new RawMatrix3x2(1f, 0f, 0f, 1f, 0f, 0f);
+            if (festiveCache != null)
+            {
+                ctx.DrawBitmap(festiveCache, new RawRectangleF(0f, 0f, dipWidth, dipHeight), 1f, D2D1.BitmapInterpolationMode.Linear);
+            }
 
             long c1 = System.Diagnostics.Stopwatch.GetTimestamp();
             double hz = System.Diagnostics.Stopwatch.Frequency / 1000.0;
@@ -275,6 +350,7 @@ namespace SnowEffect
 
         /// <summary>Simulation milliseconds for the last Update, for the stall report.</summary>
         public double SimMs { get { return simMs; } }
+        public long RenderCount { get { return renderCount; } }
 
         /// <summary>Draw milliseconds for the last Update, includes EndDraw and Present.</summary>
         public double RenderMs { get { return renderMs; } }
@@ -319,6 +395,7 @@ namespace SnowEffect
         /// <summary>The snow that piled up on the bottom of the screen.</summary>
         private void DrawGround(D2D1.DeviceContext ctx, SnowChunkBudget budget)
         {
+            if (!Engine.AllowGroundSnow) return;
             double[] heights = Engine.GroundVis;
             int n = heights.Length;
             if (n < 2 || groundCache == null) return;
@@ -340,6 +417,7 @@ namespace SnowEffect
         /// </summary>
         private void DrawWindowCaps(D2D1.DeviceContext ctx, SnowChunkBudget budget)
         {
+            if (!Engine.AllowWindowSnow) return;
             DropStaleCaches();
             if (ledgeManager.Ledges.Count == 0) return;
 
@@ -769,6 +847,11 @@ namespace SnowEffect
             Engine.ApplySettings(settings);
         }
 
+        public void ApplyFestiveSettings(FestiveSettings settings)
+        {
+            if (festiveWorld != null && settings != null) festiveWorld.ApplySettings(settings);
+        }
+
         public void Close()
         {
             if (hwnd != IntPtr.Zero) Native.ShowWindow(hwnd, 0);
@@ -787,6 +870,8 @@ namespace SnowEffect
                 if (flakeSprite != null) flakeSprite.Dispose();
                 if (glintSprite != null) glintSprite.Dispose();
                 if (dropSprite != null) dropSprite.Dispose();
+                if (festiveCache != null) { festiveCache.Dispose(); festiveCache = null; }
+                if (festiveRenderer != null) festiveRenderer.Dispose();
                 if (groundCache != null) { groundCache.Dispose(); groundCache = null; }
                 foreach (SnowSurfaceCache cap in capCaches.Values) cap.Dispose();
                 capCaches.Clear();

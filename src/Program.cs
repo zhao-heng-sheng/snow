@@ -22,15 +22,19 @@ namespace SnowEffect
     {
         private readonly List<IOverlay> overlays = new List<IOverlay>();
         private readonly SnowSettings settings = SnowSettings.Default();
+        private FestiveSettings festive = new FestiveSettings();
         private readonly object sync = new object();
         private TrayIcon tray;
         private SettingsWindow settingsWindow;
+        private FestiveWindow festiveWindow;
         private WindowTracker windowTracker;
         private string lastMonitorSignature = "";
         private int frames;
         private double frameAccumMs;
         private double frameMaxMs;
         private double trackerMs;
+        private readonly Stopwatch statsClock = new Stopwatch();
+        private bool statsEnabled;
         private long lastFrameStart;
         private readonly Stopwatch frameWatch = new Stopwatch();
         private Thread renderThread;
@@ -50,6 +54,12 @@ namespace SnowEffect
             if (Environment.GetEnvironmentVariable("SNOW_LEDGE_SPILL") == "1") settings.LedgeSpill = true;
             DebugLog.Write("ledgeSpill=" + settings.LedgeSpill);
             windowTracker = new WindowTracker();
+            festive = FestiveSettings.Load();
+            if (Environment.GetEnvironmentVariable("SNOW_FESTIVE") == "0") festive.Enabled = false;
+            statsEnabled = Environment.GetEnvironmentVariable("SNOW_STATS") == "1";
+            if (statsEnabled) statsClock.Start();
+            HolidayPlayer.Initialize(festive.MusicVolume, festive.MusicShuffle);
+            if (festive.MusicEnabled && festive.Enabled) HolidayPlayer.Play();
             if (!TestSmallWindow)
             {
                 tray = new TrayIcon(OpenSettings, ExitApp);
@@ -69,6 +79,9 @@ namespace SnowEffect
             renderThread.IsBackground = true;
             renderThread.Priority = ThreadPriority.AboveNormal;
             renderThread.Start();
+            // Test hook: lets an automated visual check open the control console without
+            // depending on the notification-area icon (which cannot be clicked from CI).
+            if (Environment.GetEnvironmentVariable("SNOW_OPEN_FESTIVE") == "1") OpenFestiveSettings();
         }
 
         private static bool TestSmallWindow
@@ -229,6 +242,32 @@ namespace SnowEffect
                 frameMaxMs = 0;
             }
 
+            if (frames % 30 == 0 && festive.MusicEnabled && festive.Enabled) HolidayPlayer.Update();
+
+            if (statsEnabled && frames % 300 == 0)
+            {
+                double seconds = statsClock.Elapsed.TotalSeconds;
+                statsClock.Restart();
+                System.Text.StringBuilder stat = new System.Text.StringBuilder();
+                stat.Append("stats fps=").Append((300.0 / Math.Max(0.001, seconds)).ToString("F1"))
+                    .Append(" loopMs=").Append((seconds * 1000.0 / 300.0).ToString("F2"))
+                    .Append(" frameLastMs=").Append((frameMs).ToString("F2"));
+                lock (sync)
+                {
+                    for (int i = 0; i < overlays.Count; i++)
+                    {
+                        GpuOverlayWindow g = overlays[i] as GpuOverlayWindow;
+                        if (g == null) continue;
+                        stat.Append(" ov").Append(i).Append("[renders=").Append(g.RenderCount)
+                            .Append(" sim=").Append(g.SimMs.ToString("F1"))
+                            .Append(" render=").Append(g.RenderMs.ToString("F1"))
+                            .Append(" endDraw=").Append(g.EndDrawMs.ToString("F1"))
+                            .Append(" present=").Append(g.PresentMs.ToString("F1")).Append("]");
+                    }
+                }
+                DebugLog.WriteAlways(stat.ToString());
+            }
+
             // Detect monitor hot-plug / resolution / DPI changes once a second.
             if (frames % 60 == 0)
             {
@@ -290,7 +329,7 @@ namespace SnowEffect
                     foreach (MonitorInfo m in monitors)
                     {
                         DebugLog.Write("gpu monitor bounds=" + m.Bounds + " dpi=" + m.Dpi + " systemDpi=" + systemDpi);
-                        GpuOverlayWindow window = new GpuOverlayWindow(gpu, windowTracker, m.Bounds, m.Dpi, systemDpi, settings, gpuSeed++);
+                        GpuOverlayWindow window = new GpuOverlayWindow(gpu, windowTracker, m.Bounds, m.Dpi, systemDpi, settings, gpuSeed++, festive);
                         bool primary = m.Bounds.X <= 0 && m.Bounds.Y <= 0 &&
                             m.Bounds.X + m.Bounds.Width > 0 && m.Bounds.Y + m.Bounds.Height > 0;
                         window.IsPrimary = primary;
@@ -417,12 +456,47 @@ namespace SnowEffect
                 settingsWindow.Focus();
                 return;
             }
-            settingsWindow = new SettingsWindow(settings, ApplySettings, OnSettingsClosed, ExitApp);
+            settingsWindow = new SettingsWindow(settings, ApplySettings, OnSettingsClosed, ExitApp, OpenFestiveSettings);
         }
 
         private void OnSettingsClosed()
         {
             settingsWindow = null;
+        }
+
+        private void OpenFestiveSettings()
+        {
+            if (festiveWindow != null)
+            {
+                festiveWindow.Focus();
+                return;
+            }
+            festiveWindow = new FestiveWindow(festive, ApplyFestiveSettings, OnFestiveClosed, ExitApp);
+        }
+
+        private void OnFestiveClosed()
+        {
+            festiveWindow = null;
+        }
+
+        private void ApplyFestiveSettings(FestiveSettings next)
+        {
+            if (next == null) return;
+            festive = next.Clone();
+            festive.Normalize();
+            festive.Save();
+            HolidayPlayer.SetVolume(festive.MusicVolume);
+            HolidayPlayer.SetShuffle(festive.MusicShuffle);
+            if (!festive.Enabled || !festive.MusicEnabled) HolidayPlayer.Stop();
+            else if (!HolidayPlayer.IsOpened || HolidayPlayer.IsPaused) HolidayPlayer.Play();
+            lock (sync)
+            {
+                for (int i = 0; i < overlays.Count; i++)
+                {
+                    GpuOverlayWindow gpuOverlay = overlays[i] as GpuOverlayWindow;
+                    if (gpuOverlay != null) gpuOverlay.ApplyFestiveSettings(festive);
+                }
+            }
         }
 
         private void ApplySettings(SnowSettings s)
@@ -473,6 +547,12 @@ namespace SnowEffect
                 settingsWindow.Dispose();
                 settingsWindow = null;
             }
+            if (festiveWindow != null)
+            {
+                festiveWindow.Dispose();
+                festiveWindow = null;
+            }
+            HolidayPlayer.Shutdown();
 
             if (tray != null)
             {
